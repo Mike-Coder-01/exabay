@@ -254,7 +254,8 @@ class Command(BaseCommand):
                     continue
 
                 result = submit_claimed_payout(
-                    attempt.pk
+                    attempt.pk,
+                    explicit_manual_authorization=True,
                 )
 
                 self.stdout.write(

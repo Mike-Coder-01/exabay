@@ -627,30 +627,42 @@ def record_name_lookup_failure(attempt_id, reason):
         return True
 
 
-def submit_claimed_payout(attempt_id):
+def submit_claimed_payout(
+    attempt_id,
+    *,
+    explicit_manual_authorization=False,
+):
     """
-    Submit one claimed automatic payout to AzamPay.
+    Submit one claimed seller payout to AzamPay.
+
+    Submission can proceed through either:
+    - Automatic submission, when automatic disbursements are enabled.
+    - Explicitly authorized manual submission, when an operator
+    selects a specific payout for submission.
 
     Workflow:
-        1. Check automatic disbursement feature flag.
+        1. Check automatic disbursement feature flag unless
+        explicitly authorized for manual submission.
         2. Retrieve the claimed payout.
         3. Capture payout details.
         4. Generate authentication token and checksum.
         5. Verify recipient using NameLookup.
-        6. Recheck automatic disbursement feature flag.
+        6. Recheck the feature flag unless manually authorized.
         7. Revalidate payout details under database locks.
         8. Transition CLAIMED -> SUBMITTING.
         9. Submit the transfer using verified details.
-       10. Record the submission result.
+    10. Record the submission result.
 
     No automatic retries.
     """
-
     # 1. Ensure automatic disbursements are enabled.
-    if not getattr(
-        settings,
-        "AZAMPAY_AUTOMATIC_DISBURSEMENTS_ENABLED",
-        False,
+    if (
+        not explicit_manual_authorization
+        and not getattr(
+            settings,
+            "AZAMPAY_AUTOMATIC_DISBURSEMENTS_ENABLED",
+            False,
+        )
     ):
         logger.warning(
             "Automatic disbursements are disabled."
@@ -778,10 +790,13 @@ def submit_claimed_payout(attempt_id):
 
     # 6. Recheck the feature flag BEFORE changing
     # the attempt to SUBMITTING.
-    if not getattr(
-        settings,
-        "AZAMPAY_AUTOMATIC_DISBURSEMENTS_ENABLED",
-        False,
+    if (
+        not explicit_manual_authorization
+        and not getattr(
+            settings,
+            "AZAMPAY_AUTOMATIC_DISBURSEMENTS_ENABLED",
+            False,
+        )
     ):
         logger.warning(
             "Automatic disbursements disabled after "

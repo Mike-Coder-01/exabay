@@ -2,11 +2,11 @@
 from datetime import timedelta
 from decimal import Decimal
 from io import StringIO
-from unittest.mock import patch
-
+from unittest.mock import Mock, patch
+from django.core.management.base import CommandError
 from django.core.management import call_command
 from django.utils import timezone
-
+from django.test import override_settings
 from control_panel.models import (
     SellerPayout,
     SellerPayoutReservation,
@@ -37,6 +37,61 @@ class AutomaticPayoutCommandTests(AutomaticPayoutTests):
         )
 
         return output.getvalue()
+
+    def test_manual_submission_requires_explicit_payout_ids(self):
+        with self.assertRaises(CommandError):
+            call_command(
+                "process_automatic_payouts",
+                submit=True,
+                stdout=StringIO(),
+            )
+
+    def test_payout_ids_require_submit_flag(self):
+        with self.assertRaises(CommandError):
+            call_command(
+                "process_automatic_payouts",
+                payout_ids=[1],
+                stdout=StringIO(),
+            )
+
+    @override_settings(
+        AZAMPAY_AUTOMATIC_DISBURSEMENTS_ENABLED=False
+    )
+    @patch(
+        COMMAND_MODULE + ".submit_claimed_payout"
+    )
+    @patch(
+        COMMAND_MODULE + ".claim_payout_for_initiation"
+    )
+    def test_manual_submission_passes_explicit_authorization(
+        self,
+        mocked_claim,
+        mocked_submit,
+    ):
+        # First, create a real pending payout.
+        self.run_command()
+
+        payout = SellerPayout.objects.get()
+
+        # Simulate successfully claiming the payout.
+        mocked_claim.return_value = Mock(pk=987)
+
+        # Execute the explicitly selected manual submission.
+        call_command(
+            "process_automatic_payouts",
+            payout_ids=[payout.pk],
+            submit=True,
+            stdout=StringIO(),
+        )
+
+        mocked_claim.assert_called_once_with(
+            payout.pk
+        )
+
+        mocked_submit.assert_called_once_with(
+            987,
+            explicit_manual_authorization=True,
+        )
 
     def set_fulfillment_times(
         self,

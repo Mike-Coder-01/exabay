@@ -359,6 +359,78 @@ class PayoutInitiationTests(AutomaticPayoutTests):
         )
         mock_transfer.assert_not_called()
 
+    @override_settings(
+        AZAMPAY_AUTOMATIC_DISBURSEMENTS_ENABLED=False,
+        AZAMPAY_DISBURSEMENT_SOURCE={
+            "countryCode": "TZ",
+            "fullName": "Exxabay Test Wallet",
+            "bankName": "Azampesa",
+            "accountNumber": "TEST-WALLET-001",
+            "currency": "TZS",
+        },
+        AZAMPAY_DISBURSEMENT_PUBLIC_KEY="TEST-PUBLIC-KEY",
+    )
+    @patch(
+        "control_panel.services.payout_initiation."
+        "lookup_seller_name"
+    )
+    @patch(
+        "control_panel.services.payout_initiation."
+        "create_mobile_money_payout"
+    )
+    @patch(
+        "control_panel.services.payout_initiation."
+        "generate_disbursement_checksum"
+    )
+    @patch(
+        "control_panel.services.payout_initiation."
+        "generate_disbursement_token"
+    )
+    def test_manual_authorization_bypasses_global_flag(
+        self,
+        mock_token,
+        mock_checksum,
+        mock_transfer,
+        mock_lookup,
+    ):
+        payout, attempt = self.create_claimed_payout()
+
+        mock_token.return_value = "fake-token"
+        mock_checksum.return_value = "fake-checksum"
+        mock_lookup.return_value = self.successful_lookup_response(payout)
+
+        response = Mock(status_code=200)
+        response.json.return_value = {
+            "success": True,
+            "pgReferenceId": "PG-MANUAL-TEST-001",
+            "status": "processing",
+        }
+        mock_transfer.return_value = response
+
+        result = submit_claimed_payout(
+            attempt.pk,
+            explicit_manual_authorization=True,
+        )
+
+        payout.refresh_from_db()
+        attempt.refresh_from_db()
+
+        self.assertTrue(result)
+        self.assertEqual(
+            attempt.status,
+            SellerPayoutAttempt.STATUS_ACCEPTED,
+        )
+        self.assertEqual(
+            payout.status,
+            SellerPayout.STATUS_PROCESSING,
+        )
+        self.assertEqual(
+            payout.pg_reference_id,
+            "PG-MANUAL-TEST-001",
+        )
+        mock_lookup.assert_called_once()
+        mock_transfer.assert_called_once()
+
     
     @override_settings(
         AZAMPAY_AUTOMATIC_DISBURSEMENTS_ENABLED=True,

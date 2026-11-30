@@ -6,7 +6,7 @@ import time
 import uuid
 
 from decimal import Decimal, InvalidOperation
-
+from urllib.parse import urlsplit
 import requests
 
 from cryptography.hazmat.primitives import serialization
@@ -203,6 +203,17 @@ def _request(
             response.status_code,
         )
 
+        if response.status_code >= 400:
+            logger.warning(
+                "AzamPay HTTP error diagnostic: "
+                "method=%s endpoint=%s status=%s "
+                "content_type=%s body_length=%s",
+                method,
+                urlsplit(url).path,
+                response.status_code,
+                response.headers.get("Content-Type", "unknown"),
+                len(response.content),
+            )
         try:
             result = response.json()
 

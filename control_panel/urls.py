@@ -22,4 +22,20 @@ urlpatterns = [
     path("seller-payouts/<int:payout_id>/request-resolution/", views.request_seller_payout_resolution, name="request_seller_payout_resolution"),
     path("seller-payout-resolutions/<int:resolution_id>/review/", views.review_payout_resolution, name="review_payout_resolution"),
     path("seller-payout-resolutions/<int:resolution_id>/finalize/", views.finalize_payout_resolution_view, name="finalize_payout_resolution"),
+
+    path(
+        "seller-payouts/<int:payout_id>/request-resend/",
+        views.request_seller_payout_resend,
+        name="request_seller_payout_resend",
+    ),
+    path(
+        "seller-payout-attempts/<int:attempt_id>/decide-resend/",
+        views.decide_seller_payout_resend,
+        name="decide_seller_payout_resend",
+    ),
+    path(
+        "seller-payout-attempts/<int:attempt_id>/execute-resend/",
+        views.execute_seller_payout_resend,
+        name="execute_seller_payout_resend",
+    ),
 ]

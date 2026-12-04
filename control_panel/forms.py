@@ -174,3 +174,30 @@ class SellerPayoutFinalizationForm(forms.Form):
             "outcome with AzamPay."
         ),
     )
+
+
+class SellerPayoutResendRequestForm(forms.Form):
+    reason = forms.CharField(
+        min_length=10,
+        widget=forms.Textarea(attrs={
+            "rows": 3,
+            "placeholder": "Explain why this failed payout needs a resend.",
+        }),
+    )
+
+
+class SellerPayoutResendDecisionForm(forms.Form):
+    decision = forms.ChoiceField(
+        choices=[
+            ("approve", "Approve resend"),
+            ("reject", "Reject resend"),
+        ],
+    )
+
+    approval_notes = forms.CharField(
+        min_length=10,
+        widget=forms.Textarea(attrs={
+            "rows": 3,
+            "placeholder": "Explain the decision and evidence reviewed.",
+        }),
+    )

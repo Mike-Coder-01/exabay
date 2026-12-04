@@ -40,7 +40,7 @@ DATABASES = {
         "PORT": "5432",
         "CONN_MAX_AGE": 0,
         "TEST": {
-            "NAME": TEST_DATABASE_NAME,
+            "NAME": "test_exxabay_concurrency_test",
         },
     }
 }

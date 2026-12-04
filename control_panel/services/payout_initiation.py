@@ -17,17 +17,14 @@ from control_panel.services.azampay_payouts import (
     validate_name_lookup_response,
     create_mobile_money_payout,
     _validate_transfer_amount,
+    generate_attempt_reference,
+    AZAMPAY_PROVIDER_MAP,
 )
 from control_panel.services.payout_validation import (
     validate_payout_items,
 )
 from orders.models import SellerFulfillment
-
 from users.models import SellerProfile, SellerSettings
-
-from control_panel.services.azampay_payouts import (
-    AZAMPAY_PROVIDER_MAP,
-)
 
 
 logger = logging.getLogger(__name__)
@@ -141,6 +138,7 @@ def payout_matches_verified_seller_account(payout):
 
     return True
 
+
 def describe_azampay_submission_error(response):
     """
     Return a sanitized diagnostic message.
@@ -148,6 +146,7 @@ def describe_azampay_submission_error(response):
     Never include raw gateway messages, account numbers,
     tokens, checksums, or personal information.
     """
+
     if response is None:
         return "No HTTP response received"
 
@@ -192,9 +191,14 @@ def describe_azampay_submission_error(response):
         if "currency" in words:
             categories.add("currency validation")
 
-    reason = ", ".join(sorted(categories)) if categories else "unspecified rejection"
+    reason = (
+        ", ".join(sorted(categories))
+        if categories
+        else "unspecified rejection"
+    )
 
     return f"AzamPay HTTP {status}: {reason}"
+
 
 def record_payout_submission_result(
     attempt_id,
@@ -257,26 +261,60 @@ def record_payout_submission_result(
             )
             return False
 
+        # An independently verified callback is authoritative.
+        # Never allow a late submission response to overwrite it.
+        if (
+            attempt.verified_at is not None
+            and attempt.gateway_status in (
+                SellerPayoutAttempt.GATEWAY_STATUS_SUCCESS,
+                SellerPayoutAttempt.GATEWAY_STATUS_FAILED,
+            )
+        ):
+            logger.info(
+                "Ignoring late submission result for "
+                "callback-verified attempt=%s, gateway_status=%s",
+                attempt.pk,
+                attempt.gateway_status,
+            )
+            return True
+
+        # Preserve the response for this specific attempt.
+        attempt.gateway_response = payload
+
         if accepted:
             pg_reference = payload["pgReferenceId"].strip()
 
+            # A PG reference conflict is relevant only if
+            # this same attempt already has a different PG reference.
+            # Earlier attempts may legitimately have different references.
             if (
-                payout.pg_reference_id
-                and payout.pg_reference_id != pg_reference
+                attempt.pg_reference_id
+                and attempt.pg_reference_id != pg_reference
             ):
                 attempt.status = SellerPayoutAttempt.STATUS_UNKNOWN
                 attempt.error_message = (
-                    "Gateway reference conflict. "
+                    "Gateway reference conflict for this attempt. "
                     "Manual reconciliation required."
                 )
 
             else:
                 attempt.status = SellerPayoutAttempt.STATUS_ACCEPTED
                 attempt.error_message = ""
-                payout.pg_reference_id = pg_reference
+                attempt.pg_reference_id = pg_reference
 
-                # A verified callback may already have
-                # finalized the payout.
+                fsp_reference = payload.get("fspReferenceId")
+
+                if isinstance(fsp_reference, str):
+                    attempt.fsp_reference_id = fsp_reference.strip()
+
+                # Preserve the first PG reference on the permanent
+                # payout record for legacy compatibility.
+                # Individual attempts retain their own references.
+                if not payout.pg_reference_id:
+                    payout.pg_reference_id = pg_reference
+
+                # A verified callback may already have finalized
+                # the payout.
                 if payout.status == SellerPayout.STATUS_PENDING:
                     payout.status = SellerPayout.STATUS_PROCESSING
                     payout.gateway_response = payload
@@ -316,7 +354,6 @@ def record_payout_submission_result(
                     ]
                 )
 
-        # IMPORTANT:
         # These operations must execute for both
         # ACCEPTED and UNKNOWN outcomes.
         attempt.completed_at = timezone.now()
@@ -326,12 +363,13 @@ def record_payout_submission_result(
                 "status",
                 "error_message",
                 "completed_at",
+                "pg_reference_id",
+                "fsp_reference_id",
+                "gateway_response",
             ]
         )
 
         return True
-
-
 
 
 def mark_payout_submitting(attempt_id, verified_details=None):
@@ -339,7 +377,8 @@ def mark_payout_submitting(attempt_id, verified_details=None):
     Revalidate payout eligibility before submission.
 
     If verified_details is provided, ensure the payout
-    still matches the details verified by NameLookup.
+    and attempt references still match the details verified
+    before NameLookup.
 
     Lock order:
         seller -> SellerSettings -> payout
@@ -415,6 +454,21 @@ def mark_payout_submitting(attempt_id, verified_details=None):
         if attempt.status != SellerPayoutAttempt.STATUS_CLAIMED:
             return False
 
+        if attempt.is_resend:
+            logger.error(
+                "Resend attempt %s cannot use ordinary payout submission.",
+                attempt.pk,
+            )
+            return False
+
+        if not str(attempt.external_reference_id or "").strip():
+            logger.error(
+                "Payout attempt %s has no external reference. "
+                "Submission blocked.",
+                attempt.pk,
+            )
+            return False
+
         # Block unresolved NameLookup failures.
         if attempt.error_message in {
             "recipient_verification_failed",
@@ -429,10 +483,12 @@ def mark_payout_submitting(attempt_id, verified_details=None):
         if payout.status != SellerPayout.STATUS_PENDING:
             return False
 
+        # Ordinary initiation must not be used to resend
+        # an already initiated payout.
         if payout.pg_reference_id or payout.initiated_at:
             return False
 
-        # Ensure payout details have not changed
+        # Ensure payout and attempt details have not changed
         # since NameLookup verification.
         if verified_details is not None:
             current_details = {
@@ -442,12 +498,13 @@ def mark_payout_submitting(attempt_id, verified_details=None):
                 "amount": payout.amount,
                 "currency": payout.currency,
                 "order_reference": payout.order_reference,
+                "external_reference_id": attempt.external_reference_id,
             }
 
             if current_details != verified_details:
                 logger.warning(
-                    "Payout %s blocked: payout details changed "
-                    "after recipient verification.",
+                    "Payout %s blocked: payout or attempt details "
+                    "changed after recipient verification.",
                     payout.pk,
                 )
                 return False
@@ -579,6 +636,7 @@ def claim_payout_for_initiation(payout_id):
 
         attempt = SellerPayoutAttempt.objects.create(
             payout=payout,
+            external_reference_id=generate_attempt_reference(),
             status=SellerPayoutAttempt.STATUS_CLAIMED,
         )
 
@@ -638,23 +696,24 @@ def submit_claimed_payout(
     Submission can proceed through either:
     - Automatic submission, when automatic disbursements are enabled.
     - Explicitly authorized manual submission, when an operator
-    selects a specific payout for submission.
+      selects a specific payout for submission.
 
     Workflow:
         1. Check automatic disbursement feature flag unless
-        explicitly authorized for manual submission.
-        2. Retrieve the claimed payout.
-        3. Capture payout details.
+           explicitly authorized for manual submission.
+        2. Retrieve the claimed payout and attempt.
+        3. Capture payout and attempt details.
         4. Generate authentication token and checksum.
         5. Verify recipient using NameLookup.
         6. Recheck the feature flag unless manually authorized.
-        7. Revalidate payout details under database locks.
+        7. Revalidate payout and attempt details under database locks.
         8. Transition CLAIMED -> SUBMITTING.
-        9. Submit the transfer using verified details.
-    10. Record the submission result.
+        9. Submit the transfer using the attempt reference.
+        10. Record the submission result.
 
     No automatic retries.
     """
+
     # 1. Ensure automatic disbursements are enabled.
     if (
         not explicit_manual_authorization
@@ -679,6 +738,13 @@ def submit_claimed_payout(
     if attempt.status != SellerPayoutAttempt.STATUS_CLAIMED:
         return False
 
+    if attempt.is_resend:
+        logger.error(
+            "Resend attempt %s cannot use ordinary payout submission.",
+            attempt.pk,
+        )
+        return False
+
     # Block unresolved recipient verification failures.
     if attempt.error_message in {
         "recipient_verification_failed",
@@ -693,7 +759,20 @@ def submit_claimed_payout(
 
     payout = attempt.payout
 
-    # 3. Capture payout details before NameLookup.
+    # Each transfer attempt must have its own persisted reference.
+    attempt_reference = str(
+        attempt.external_reference_id or ""
+    ).strip()
+
+    if not attempt_reference:
+        logger.error(
+            "Payout attempt %s has no external reference. "
+            "Submission blocked.",
+            attempt.pk,
+        )
+        return False
+
+    # 3. Capture payout and attempt details before NameLookup.
     # These values must remain unchanged until submission.
     verified_details = {
         "phone_number": payout.phone_number,
@@ -701,7 +780,12 @@ def submit_claimed_payout(
         "account_name": payout.account_name,
         "amount": payout.amount,
         "currency": payout.currency,
+
+        # Permanent payout identifier.
         "order_reference": payout.order_reference,
+
+        # Unique identifier for this transfer attempt.
+        "external_reference_id": attempt_reference,
     }
 
     source = settings.AZAMPAY_DISBURSEMENT_SOURCE
@@ -728,7 +812,9 @@ def submit_claimed_payout(
             currency=verified_details["currency"],
             amount=str(int(validated_amount)),
             epoch_date=epoch_date,
-            external_reference_id=verified_details["order_reference"],
+            external_reference_id=(
+                verified_details["external_reference_id"]
+            ),
             public_key_pem=(
                 settings.AZAMPAY_DISBURSEMENT_PUBLIC_KEY
             ),
@@ -821,7 +907,7 @@ def submit_claimed_payout(
         )
         return False
 
-    # 9. Submit using the verified payout snapshot.
+    # 9. Submit using the verified attempt reference.
     # Never automatically retry this request.
     #
     # After transitioning to SUBMITTING, do not cancel
@@ -831,7 +917,9 @@ def submit_claimed_payout(
         response = create_mobile_money_payout(
             token=token,
             amount=verified_details["amount"],
-            order_reference=verified_details["order_reference"],
+            order_reference=(
+                verified_details["external_reference_id"]
+            ),
             phone_number=verified_details["phone_number"],
             source=source,
             destination_name=verified_details["account_name"],
@@ -855,7 +943,6 @@ def submit_claimed_payout(
     )
 
     return True
-
 
 
 def claim_reserved_manual_payout(payout_id):
@@ -945,6 +1032,7 @@ def claim_reserved_manual_payout(payout_id):
 
         attempt = SellerPayoutAttempt.objects.create(
             payout=payout,
+            external_reference_id=generate_attempt_reference(),
             status=SellerPayoutAttempt.STATUS_CLAIMED,
         )
 

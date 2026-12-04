@@ -1,11 +1,8 @@
-
 import logging
-
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db.models import Q
 from django.utils import timezone
-
 from orders.models import SellerFulfillment
 from control_panel.models import SellerPayout, SellerPayoutAttempt
 from control_panel.services.automatic_payouts import prepare_automatic_payout
@@ -228,7 +225,6 @@ class Command(BaseCommand):
         """
         Preserve explicit payout-ID submission mode.
         """
-
         for payout_id in dict.fromkeys(payout_ids):
             try:
                 payout = SellerPayout.objects.get(

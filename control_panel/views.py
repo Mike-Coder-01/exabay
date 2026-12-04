@@ -171,8 +171,6 @@ def get_seller_payout_account_name(seller):
     return account_name or seller.business_name or seller.user.get_full_name() or seller.user.username
 
 
-
-
 from .models import SellerPayout, SellerPayoutReservation
 def seller_payable_items(seller):
     now = timezone.now()
@@ -959,10 +957,10 @@ def parse_positive_amount(value):
 @csrf_exempt
 @require_POST
 def azampay_disbursement_callback(request):
-
-    # ---------------------------------------------
-    # STEP 1: Validate request size and JSON
-    # ---------------------------------------------
+    """
+    Receive an AzamPay callback and delegate all transaction
+    verification and payout updates to the callback service.
+    """
 
     if len(request.body) > MAX_CALLBACK_BYTES:
         return JsonResponse(
@@ -984,10 +982,6 @@ def azampay_disbursement_callback(request):
             status=400,
         )
 
-    # ---------------------------------------------
-    # STEP 2: Extract callback fields
-    # ---------------------------------------------
-
     reference = payload.get("initiatorReferenceId")
     pg_reference = payload.get("pgReferenceId")
     operator = payload.get("operator")
@@ -1001,232 +995,36 @@ def azampay_disbursement_callback(request):
             status=400,
         )
 
-    reference = reference.strip()
-    pg_reference = pg_reference.strip()
-    operator = operator.strip()
+    payload["initiatorReferenceId"] = reference.strip()
+    payload["pgReferenceId"] = pg_reference.strip()
+    payload["operator"] = operator.strip()
 
-    # Validate callback amount if provided.
-    try:
-        callback_amount = (
+    if "amount" in payload:
+        try:
             parse_positive_amount(payload["amount"])
-            if "amount" in payload
-            else None
-        )
-    except ValueError:
-        return JsonResponse(
-            {"error": "Invalid callback amount"},
-            status=400,
-        )
+        except (ValueError, InvalidOperation, TypeError):
+            return JsonResponse(
+                {"error": "Invalid callback amount"},
+                status=400,
+            )
 
     logger.info(
         "AzamPay disbursement callback received: "
-        "reference=%s pg_reference=%s",
-        reference,
-        pg_reference,
+        "attempt_reference=%s pg_reference=%s",
+        payload["initiatorReferenceId"],
+        payload["pgReferenceId"],
     )
 
-    # ---------------------------------------------
-    # STEP 3: Find Exxabay payout
-    # ---------------------------------------------
-
     try:
-        payout = SellerPayout.objects.get(
-            order_reference=reference,
-        )
-    except SellerPayout.DoesNotExist:
+        result = verify_disbursement_callback(payload)
+
+    except ValueError as exc:
         logger.warning(
-            "Unknown AzamPay payout reference: %s",
-            reference,
-        )
-
-        return JsonResponse(
-            {"error": "Unknown payout reference"},
-            status=404,
-        )
-
-    # ---------------------------------------------
-    # STEP 4: Check payout state
-    # ---------------------------------------------
-
-    if payout.status in TERMINAL_STATUSES:
-        if (
-            payout.pg_reference_id == pg_reference
-            and payout.status == SellerPayout.STATUS_SUCCESS
-        ):
-            return JsonResponse(
-                {"message": "Payout already completed"},
-                status=200,
-            )
-
-        # Do not silently accept a conflicting callback
-        # for an already finalized payout.
-        logger.warning(
-            "Callback for terminal payout: payout=%s status=%s",
-            payout.pk,
-            payout.status,
-        )
-
-        return JsonResponse(
-            {"error": "Payout already finalized"},
-            status=409,
-        )
-
-    if payout.status not in ACTIVE_STATUSES:
-        return JsonResponse(
-            {"error": "Payout has not been initiated"},
-            status=409,
-        )
-
-    if (
-        payout.pg_reference_id
-        and payout.pg_reference_id != pg_reference
-    ):
-        logger.warning(
-            "AzamPay reference mismatch for payout %s",
-            payout.pk,
-        )
-
-        return JsonResponse(
-            {"error": "Transaction reference mismatch"},
-            status=409,
-        )
-
-    # A blank provider must not be learned from an
-    # unauthenticated callback.
-    expected_provider = normalize_provider(
-        payout.channel_provider
-    )
-
-    if not expected_provider:
-        logger.error(
-            "Missing saved destination provider: payout=%s",
-            payout.pk,
-        )
-
-        return JsonResponse(
-            {"error": "Payout configuration incomplete"},
-            status=409,
-        )
-
-    if normalize_provider(operator) != expected_provider:
-        return JsonResponse(
-            {"error": "Callback provider mismatch"},
-            status=400,
-        )
-
-    # A callback must belong to an attempt that could
-    # actually have reached AzamPay.
-    try:
-        attempt = (
-            SellerPayoutAttempt.objects
-            .only("id", "status", "submitting_at")
-            .get(payout=payout)
-        )
-    except SellerPayoutAttempt.DoesNotExist:
-        logger.warning(
-            "Callback received without payout attempt: payout=%s",
-            payout.pk,
-        )
-
-        return JsonResponse(
-            {"error": "No valid payout submission attempt"},
-            status=409,
-        )
-
-    valid_submission_statuses = {
-        SellerPayoutAttempt.STATUS_SUBMITTING,
-        SellerPayoutAttempt.STATUS_ACCEPTED,
-        SellerPayoutAttempt.STATUS_UNKNOWN,
-    }
-
-    if (
-        attempt.status not in valid_submission_statuses
-        or attempt.submitting_at is None
-    ):
-        logger.warning(
-            "Callback received for invalid payout attempt: "
-            "payout=%s attempt=%s status=%s",
-            payout.pk,
-            attempt.pk,
-            attempt.status,
-        )
-
-        return JsonResponse(
-            {"error": "No valid payout submission attempt"},
-            status=409,
-        )
-
-    # ---------------------------------------------
-    # STEP 5: Independently query AzamPay
-    # ---------------------------------------------
-
-    try:
-        token = generate_disbursement_token()
-
-        if not token:
-            raise RuntimeError("AzamPay authentication failed")
-
-        response = query_payout_status(
-            token=token,
-            pg_reference_id=pg_reference,
-            bank_name=payout.channel_provider,
-        )
-
-        if response is None or response.status_code != 200:
-            raise RuntimeError("AzamPay status query failed")
-
-        verified = response.json()
-
-        if not isinstance(verified, dict):
-            raise ValueError("Invalid gateway response")
-
-        if verified.get("success") is not True:
-            raise RuntimeError(
-                "AzamPay could not confirm the transaction"
-            )
-
-        # Check transaction identifiers.
-        if verified.get("initiatorReferenceId") != reference:
-            raise ValueError("External reference mismatch")
-
-        if verified.get("pgReferenceId") != pg_reference:
-            raise ValueError("AzamPay reference mismatch")
-
-        # Check provider.
-        verified_operator = normalize_provider(
-            verified.get("operator")
-        )
-
-        if verified_operator != expected_provider:
-            raise ValueError("Verified provider mismatch")
-
-        # Check amount.
-        verified_amount = parse_positive_amount(
-            verified.get("amount")
-        )
-
-        if verified_amount != payout.amount:
-            raise ValueError("Verified amount mismatch")
-
-        if (
-            callback_amount is not None
-            and callback_amount != verified_amount
-        ):
-            raise ValueError("Callback amount mismatch")
-
-        # Use only the status returned by AzamPay's
-        # independently queried transaction.
-        gateway_status = str(
-            verified.get("status", "")
-        ).strip().lower()
-
-    except (ValueError, InvalidOperation, TypeError) as exc:
-        logger.warning(
-            "AzamPay verification mismatch: payout=%s error=%s",
-            payout.pk,
+            "AzamPay callback verification rejected: "
+            "attempt_reference=%s error=%s",
+            payload["initiatorReferenceId"],
             exc,
         )
-
         return JsonResponse(
             {"error": "Transaction verification mismatch"},
             status=400,
@@ -1234,194 +1032,25 @@ def azampay_disbursement_callback(request):
 
     except Exception:
         logger.exception(
-            "AzamPay verification unavailable: payout=%s",
-            payout.pk,
+            "AzamPay callback processing unavailable: "
+            "attempt_reference=%s",
+            payload["initiatorReferenceId"],
         )
-
         return JsonResponse(
             {"error": "Verification temporarily unavailable"},
             status=503,
         )
 
-    # ---------------------------------------------
-    # STEP 6: Map verified status
-    # ---------------------------------------------
-
-    if gateway_status == "success":
-        new_status = SellerPayout.STATUS_SUCCESS
-
-    elif gateway_status in ("failed", "failure"):
-        new_status = SellerPayout.STATUS_FAILED
-
-    elif gateway_status in ("pending", "processing"):
-        new_status = SellerPayout.STATUS_PROCESSING
-
-    else:
-        logger.warning(
-            "Unknown AzamPay status: payout=%s status=%s",
-            payout.pk,
-            gateway_status,
-        )
-
+    if result == "ignored":
         return JsonResponse(
-            {"error": "Unknown transaction status"},
-            status=503,
+            {"message": "Callback ignored"},
+            status=200,
         )
-
-    # ---------------------------------------------
-    # STEP 7: Lock and update database
-    # ---------------------------------------------
-
-    try:
-        with transaction.atomic():
-
-            locked = (
-                SellerPayout.objects
-                .select_for_update()
-                .get(pk=payout.pk)
-            )
-
-            # Another callback or reconciliation process
-            # may have updated the payout.
-            if locked.status in TERMINAL_STATUSES:
-                if (
-                    locked.pg_reference_id == pg_reference
-                    and locked.status == new_status
-                ):
-                    return JsonResponse(
-                        {"message": "Already processed"},
-                        status=200,
-                    )
-
-                return JsonResponse(
-                    {"error": "Conflicting finalized payout"},
-                    status=409,
-                )
-
-            if locked.status not in ACTIVE_STATUSES:
-                return JsonResponse(
-                    {"error": "Payout state changed"},
-                    status=409,
-                )
-
-            # A callback must belong to a payout attempt
-            # that could actually have reached AzamPay.
-            try:
-                attempt = (
-                    SellerPayoutAttempt.objects
-                    .select_for_update()
-                    .get(payout=locked)
-                )
-            except SellerPayoutAttempt.DoesNotExist:
-                logger.warning(
-                    "AzamPay callback rejected: no payout attempt "
-                    "exists for payout %s",
-                    locked.pk,
-                )
-                return JsonResponse(
-                    {"error": "No valid payout submission attempt"},
-                    status=409,
-                )
-
-            valid_submission_statuses = {
-                SellerPayoutAttempt.STATUS_SUBMITTING,
-                SellerPayoutAttempt.STATUS_ACCEPTED,
-                SellerPayoutAttempt.STATUS_UNKNOWN,
-            }
-
-            if (
-                attempt.status not in valid_submission_statuses
-                or attempt.submitting_at is None
-            ):
-                logger.warning(
-                    "AzamPay callback rejected: payout %s "
-                    "has no valid submitted attempt",
-                    locked.pk,
-                )
-                return JsonResponse(
-                    {"error": "No valid payout submission attempt"},
-                    status=409,
-                )
-
-
-            # Prevent transaction reference replacement.
-            if (
-                locked.pg_reference_id
-                and locked.pg_reference_id != pg_reference
-            ):
-                return JsonResponse(
-                    {"error": "Gateway reference changed"},
-                    status=409,
-                )
-
-            # Recheck financial and identity fields.
-            if (
-                locked.order_reference != reference
-                or locked.amount != verified_amount
-                or normalize_provider(
-                    locked.channel_provider
-                ) != expected_provider
-            ):
-                return JsonResponse(
-                    {"error": "Payout details changed"},
-                    status=409,
-                )
-
-            # Save verified transaction information.
-            locked.pg_reference_id = pg_reference
-            locked.fsp_reference_id = str(
-                verified.get("fspReferenceId") or ""
-            )
-            locked.gateway_response = verified
-            locked.gateway_verified_at = timezone.now()
-            locked.status = new_status
-
-            if new_status in (
-                SellerPayout.STATUS_SUCCESS,
-                SellerPayout.STATUS_FAILED,
-            ):
-                locked.completed_at = timezone.now()
-
-            locked.save(
-                update_fields=[
-                    "pg_reference_id",
-                    "fsp_reference_id",
-                    "gateway_response",
-                    "gateway_verified_at",
-                    "status",
-                    "completed_at",
-                    "updated_at",
-                ]
-            )
-
-    except (DatabaseError, IntegrityError):
-        logger.exception(
-            "Database error processing AzamPay callback: "
-            "payout=%s",
-            payout.pk,
-        )
-
-        return JsonResponse(
-            {"error": "Database update temporarily unavailable"},
-            status=503,
-        )
-
-    # ---------------------------------------------
-    # STEP 8: Acknowledge callback
-    # ---------------------------------------------
-
-    logger.info(
-        "AzamPay disbursement verified: "
-        "payout=%s reference=%s status=%s",
-        payout.pk,
-        reference,
-        new_status,
-    )
 
     return JsonResponse(
         {
             "message": "Callback processed",
-            "status": new_status,
+            "status": result,
         },
         status=200,
     )
@@ -1440,6 +1069,7 @@ from control_panel.services.azampay_payouts import (
     generate_disbursement_token,
     generate_disbursement_checksum,
     create_mobile_money_payout,
+    generate_attempt_reference,
 )
 
 logger = logging.getLogger(__name__)
@@ -1578,12 +1208,14 @@ def confirm_seller_payout(request, payout_id):
             # Persist the unique attempt in this same transaction.
             attempt = SellerPayoutAttempt.objects.create(
                 payout=payout,
+                external_reference_id=generate_attempt_reference(),
                 status=SellerPayoutAttempt.STATUS_CLAIMED,
             )
 
             # Snapshot the validated payout details.
             amount = payout.amount
             reference = payout.order_reference
+            attempt_reference = attempt.external_reference_id
             phone = payout.phone_number
             destination_name = payout.account_name
             bank_name = payout.channel_provider
@@ -1639,7 +1271,7 @@ def confirm_seller_payout(request, payout_id):
             currency="TZS",
             amount=str(amount),
             epoch_date=epoch_date,
-            external_reference_id=reference,
+            external_reference_id=attempt_reference,
             public_key_pem=settings.AZAMPAY_DISBURSEMENT_PUBLIC_KEY,
         )
 
@@ -1723,12 +1355,13 @@ def confirm_seller_payout(request, payout_id):
     # STEP 4: Revalidate and mark this attempt SUBMITTING.
     # Do not call AzamPay unless this succeeds.
     verified_details = {
-    "phone_number": phone,
-    "channel_provider": bank_name,
-    "account_name": destination_name,
-    "amount": amount,
-    "currency": "TZS",
-    "order_reference": reference,
+        "phone_number": phone,
+        "channel_provider": bank_name,
+        "account_name": destination_name,
+        "amount": amount,
+        "currency": "TZS",
+        "order_reference": reference,
+        "external_reference_id": attempt_reference,
     }
 
     if not mark_payout_submitting(
@@ -1756,7 +1389,7 @@ def confirm_seller_payout(request, payout_id):
         response = create_mobile_money_payout(
             token=token,
             amount=amount,
-            order_reference=reference,
+            order_reference=attempt_reference,
             phone_number=phone,
             source=source,
             destination_name=destination_name,
@@ -2333,3 +1966,91 @@ def finalize_payout_resolution_view(request, resolution_id):
             "form": form,
         },
     )
+
+
+# --------------------------------------------------
+# SELLER PAYOUT RESEND WORKFLOW
+# --------------------------------------------------
+
+from control_panel.forms import (
+    SellerPayoutResendRequestForm,
+    SellerPayoutResendDecisionForm,
+)
+from control_panel.services.payout_resend_requests import (
+    request_payout_resend,
+)
+from control_panel.services.payout_resend_approval import (
+    decide_payout_resend,
+)
+from control_panel.services.payout_resend_execution import (
+    execute_approved_payout_resend,
+)
+
+
+@superuser_required
+@require_POST
+def request_seller_payout_resend(request, payout_id):
+    form = SellerPayoutResendRequestForm(request.POST)
+
+    if not form.is_valid():
+        messages.error(
+            request,
+            "Please provide a valid reason for the resend request.",
+        )
+        return redirect("control_panel:seller_payouts")
+
+    result = request_payout_resend(
+        payout_id=payout_id,
+        requested_by=request.user,
+        reason=form.cleaned_data["reason"],
+    )
+
+    if result["success"]:
+        messages.success(request, result["message"])
+    else:
+        messages.error(request, result["message"])
+
+    return redirect("control_panel:seller_payouts")
+
+
+@superuser_required
+@require_POST
+def decide_seller_payout_resend(request, attempt_id):
+    form = SellerPayoutResendDecisionForm(request.POST)
+
+    if not form.is_valid():
+        messages.error(
+            request,
+            "Please provide a valid resend decision and notes.",
+        )
+        return redirect("control_panel:seller_payouts")
+
+    result = decide_payout_resend(
+        attempt_id=attempt_id,
+        decided_by=request.user,
+        decision=form.cleaned_data["decision"],
+        approval_notes=form.cleaned_data["approval_notes"],
+    )
+
+    if result["success"]:
+        messages.success(request, result["message"])
+    else:
+        messages.error(request, result["message"])
+
+    return redirect("control_panel:seller_payouts")
+
+
+@superuser_required
+@require_POST
+def execute_seller_payout_resend(request, attempt_id):
+    result = execute_approved_payout_resend(
+        attempt_id=attempt_id,
+        executed_by=request.user,
+    )
+
+    if result["success"]:
+        messages.warning(request, result["message"])
+    else:
+        messages.error(request, result["message"])
+
+    return redirect("control_panel:seller_payouts")

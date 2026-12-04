@@ -448,7 +448,6 @@ class SellerPayoutInitiationTests(TestCase):
 
     
     @patch("control_panel.views.notify_user")
-    @patch("control_panel.views.query_payout_status")
     @patch("control_panel.views.create_mobile_money_payout")
     @patch("control_panel.views.generate_disbursement_checksum")
     @patch("control_panel.views.generate_disbursement_token")
@@ -457,7 +456,6 @@ class SellerPayoutInitiationTests(TestCase):
         mock_token,
         mock_checksum,
         mock_transfer,
-        mock_status_query,
         mock_notify,
     ):
         mock_token.return_value = "fake-token"
@@ -476,7 +474,6 @@ class SellerPayoutInitiationTests(TestCase):
             "status": "success",
         }
 
-        mock_status_query.return_value = verified_response
 
         callback_url = reverse(
             "control_panel:azampay_disbursement_callback"
@@ -485,18 +482,34 @@ class SellerPayoutInitiationTests(TestCase):
         def simulate_azam_callback(**kwargs):
             # AzamPay sends a callback before its
             # initiation response is returned.
-            callback_response = self.client.post(
-                callback_url,
-                data={
-                    "initiatorReferenceId": (
-                        self.payout.order_reference
-                    ),
-                    "pgReferenceId": pg_reference,
-                    "operator": "Vodacom",
-                    "amount": "1000.00",
-                },
-                content_type="application/json",
-            )
+            attempt_reference = kwargs["order_reference"]
+
+            verified_response.json.return_value[
+                "initiatorReferenceId"
+            ] = attempt_reference
+
+            with (
+                patch(
+                    "control_panel.services.azampay_payout_callbacks.generate_disbursement_token",
+                    return_value="fake-callback-token",
+                ),
+                patch(
+                    "control_panel.services.azampay_payout_callbacks.query_payout_status",
+                    return_value=verified_response,
+                ) as mock_callback_status_query,
+            ):
+                callback_response = self.client.post(
+                    callback_url,
+                    data={
+                        "initiatorReferenceId": attempt_reference,
+                        "pgReferenceId": pg_reference,
+                        "operator": "Vodacom",
+                        "amount": "1000.00",
+                    },
+                    content_type="application/json",
+                )
+
+            mock_callback_status_query.assert_called_once()
 
             self.assertEqual(
                 callback_response.status_code,
@@ -515,9 +528,68 @@ class SellerPayoutInitiationTests(TestCase):
 
         mock_transfer.side_effect = simulate_azam_callback
 
+        # Capture the callback-verified data before the original
+        # submission response is returned.
+        callback_verified_attempt = None
+
+        def capture_callback_state(**kwargs):
+            result = simulate_azam_callback(**kwargs)
+
+            nonlocal callback_verified_attempt
+            callback_verified_attempt = (
+                SellerPayoutAttempt.objects.get(
+                    external_reference_id=kwargs["order_reference"]
+                )
+            )
+            callback_verified_attempt.refresh_from_db()
+
+            return result
+
+        mock_transfer.side_effect = capture_callback_state
+
         response = self.client.post(self.url)
 
         self.payout.refresh_from_db()
+
+        attempt = SellerPayoutAttempt.objects.get(
+            payout=self.payout
+        )
+        attempt.refresh_from_db()
+
+        self.assertIsNotNone(callback_verified_attempt)
+
+        # The callback's verification data must remain unchanged.
+        self.assertEqual(
+            attempt.status,
+            SellerPayoutAttempt.STATUS_SUBMITTING,
+        )
+        self.assertEqual(
+            attempt.gateway_status,
+            SellerPayoutAttempt.GATEWAY_STATUS_SUCCESS,
+        )
+        self.assertEqual(
+            attempt.pg_reference_id,
+            callback_verified_attempt.pg_reference_id,
+        )
+        self.assertEqual(
+            attempt.fsp_reference_id,
+            callback_verified_attempt.fsp_reference_id,
+        )
+        self.assertEqual(
+            attempt.verified_at,
+            callback_verified_attempt.verified_at,
+        )
+        self.assertEqual(
+            attempt.gateway_response,
+            callback_verified_attempt.gateway_response,
+        )
+
+        self.assertEqual(attempt.pg_reference_id, pg_reference)
+        self.assertEqual(attempt.fsp_reference_id, "FSP-EARLY-001")
+        self.assertEqual(
+            attempt.gateway_response["status"],
+            "success",
+        )
 
         self.assertEqual(response.status_code, 302)
         self.assertEqual(
@@ -543,7 +615,6 @@ class SellerPayoutInitiationTests(TestCase):
         self.assert_reserved()
 
         mock_transfer.assert_called_once()
-        mock_status_query.assert_called_once()
 
     
     @patch("control_panel.views.notify_user")

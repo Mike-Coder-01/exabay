@@ -49,49 +49,76 @@ def verify_disbursement_callback(payload):
     pg_reference = payload["pgReferenceId"]
 
     # --------------------------------------------------
-    # STEP 1: Find the payout
+    # --------------------------------------------------
+    # STEP 1: Resolve the exact transfer attempt
     # --------------------------------------------------
 
-    payout = SellerPayout.objects.get(
-        order_reference=reference,
-    )
+    try:
+        attempt = SellerPayoutAttempt.objects.select_related(
+            "payout"
+        ).get(
+            external_reference_id=reference,
+        )
+    except SellerPayoutAttempt.DoesNotExist:
+        logger.warning(
+            "Ignoring AzamPay callback for unknown transfer attempt: "
+            "reference=%s",
+            reference,
+        )
+        return "ignored"
 
-    # Ignore callbacks for payouts that cannot
-    # currently be updated.
+    payout = attempt.payout
+
+    # A repeated callback for an already verified terminal
+    # result must not trigger another gateway query or
+    # overwrite the original verification timestamps.
+    if (
+        attempt.verified_at is not None
+        and attempt.gateway_status in (
+            SellerPayoutAttempt.GATEWAY_STATUS_SUCCESS,
+            SellerPayoutAttempt.GATEWAY_STATUS_FAILED,
+        )
+    ):
+        logger.info(
+            "Ignoring duplicate callback for verified attempt=%s",
+            attempt.pk,
+        )
+        return "ignored"
+
+
+
+    # Ignore callbacks for payouts that cannot currently
+    # be updated or reconciled.
     if payout.status not in (
         SellerPayout.STATUS_PENDING,
         SellerPayout.STATUS_PROCESSING,
+        SellerPayout.STATUS_FAILED,
     ):
         return "ignored"
 
     # --------------------------------------------------
-    # STEP 2: Check transfer attempt
+    # STEP 2: Validate the exact submitted attempt
     # --------------------------------------------------
 
-    # A reserved or claimed payout is not sufficient.
-    # Its transfer attempt must have reached SUBMITTING
-    # before a callback can finalize the payout.
-    valid_attempt = SellerPayoutAttempt.objects.filter(
-        payout=payout,
-        status__in=SUBMITTED_ATTEMPT_STATUSES,
-        submitting_at__isnull=False,
-    ).exists()
-
-    if not valid_attempt:
+    if (
+        attempt.status not in SUBMITTED_ATTEMPT_STATUSES
+        or attempt.submitting_at is None
+    ):
         logger.warning(
             "Ignoring AzamPay callback without a "
-            "submitted transfer attempt: payout=%s",
-            payout.pk,
+            "submitted transfer attempt: attempt=%s",
+            attempt.pk,
         )
         return "ignored"
+
 
     # --------------------------------------------------
     # STEP 3: Check gateway reference
     # --------------------------------------------------
 
     if (
-        payout.pg_reference_id
-        and payout.pg_reference_id != pg_reference
+        attempt.pg_reference_id
+        and attempt.pg_reference_id != pg_reference
     ):
         raise ValueError("AzamPay reference mismatch")
 
@@ -209,13 +236,15 @@ def verify_disbursement_callback(payload):
         "failed",
         "failure",
         "pending",
+        "processing",
     ):
         raise ValueError(
             "Unexpected payout status"
         )
 
+
     # --------------------------------------------------
-    # STEP 10: Lock and recheck before updating
+    # STEP 10: Lock payout and exact attempt
     # --------------------------------------------------
 
     with transaction.atomic():
@@ -226,48 +255,60 @@ def verify_disbursement_callback(payload):
             .get(pk=payout.pk)
         )
 
-        # A previous callback may already have
-        # finalized the payout.
-        if locked_payout.status not in (
-            SellerPayout.STATUS_PENDING,
-            SellerPayout.STATUS_PROCESSING,
-        ):
-            return "ignored"
-
-        # Recheck the attempt while holding a lock.
-        # This prevents relying only on an earlier
-        # unlocked database read.
         locked_attempt = (
             SellerPayoutAttempt.objects
             .select_for_update()
-            .filter(payout=locked_payout)
-            .first()
+            .get(pk=attempt.pk)
         )
 
+        # Ensure the callback still identifies the exact
+        # same attempt and payout.
         if (
-            locked_attempt is None
-            or locked_attempt.status
+            locked_attempt.payout_id != locked_payout.pk
+            or locked_attempt.external_reference_id != reference
+        ):
+            logger.warning(
+                "AzamPay callback attempt identity changed: "
+                "payout=%s attempt=%s",
+                locked_payout.pk,
+                locked_attempt.pk,
+            )
+            return "ignored"
+
+        if (
+            locked_attempt.status
             not in SUBMITTED_ATTEMPT_STATUSES
             or locked_attempt.submitting_at is None
         ):
-            logger.warning(
-                "AzamPay callback rejected after "
-                "locking payout=%s: "
-                "no valid submitted attempt",
-                locked_payout.pk,
+            return "ignored"
+
+        # Recheck terminal verification while holding the
+        # database lock. Another callback may have completed
+        # this attempt after our initial pre-lock check.
+        if (
+            locked_attempt.verified_at is not None
+            and locked_attempt.gateway_status in (
+                SellerPayoutAttempt.GATEWAY_STATUS_SUCCESS,
+                SellerPayoutAttempt.GATEWAY_STATUS_FAILED,
+            )
+        ):
+            logger.info(
+                "Ignoring concurrent callback for already "
+                "verified attempt=%s",
+                locked_attempt.pk,
             )
             return "ignored"
 
         # --------------------------------------------------
-        # STEP 11: Recheck gateway reference
+        # STEP 11: Recheck attempt gateway reference
         # --------------------------------------------------
 
         if (
-            locked_payout.pg_reference_id
-            and locked_payout.pg_reference_id != pg_reference
+            locked_attempt.pg_reference_id
+            and locked_attempt.pg_reference_id != pg_reference
         ):
             raise ValueError(
-                "Gateway reference changed"
+                "Attempt gateway reference changed"
             )
 
         # --------------------------------------------------
@@ -275,8 +316,7 @@ def verify_disbursement_callback(payload):
         # --------------------------------------------------
 
         if (
-            locked_payout.order_reference != reference
-            or locked_payout.amount != verified_amount
+            locked_payout.amount != verified_amount
             or not locked_payout.channel_provider
             or locked_payout.channel_provider.lower()
             != bank_name.lower()
@@ -286,65 +326,198 @@ def verify_disbursement_callback(payload):
             )
 
         # --------------------------------------------------
-        # STEP 13: Save verified gateway information
+        # STEP 13: Record the independently verified result
+        # on the exact transfer attempt
         # --------------------------------------------------
 
-        locked_payout.pg_reference_id = pg_reference
+        now = timezone.now()
 
-        locked_payout.fsp_reference_id = (
+        normalized_gateway_status = (
+            SellerPayoutAttempt.GATEWAY_STATUS_SUCCESS
+            if verified_status == "success"
+            else SellerPayoutAttempt.GATEWAY_STATUS_FAILED
+            if verified_status in ("failed", "failure")
+            else SellerPayoutAttempt.GATEWAY_STATUS_PROCESSING
+            if verified_status == "processing"
+            else SellerPayoutAttempt.GATEWAY_STATUS_PENDING
+        )
+
+        locked_attempt.pg_reference_id = pg_reference
+
+        locked_attempt.fsp_reference_id = (
             result.get("fspReferenceId") or ""
         )
 
-        locked_payout.gateway_response = result
-
-        locked_payout.gateway_verified_at = (
-            timezone.now()
+        locked_attempt.gateway_status = (
+            normalized_gateway_status
         )
 
+        locked_attempt.gateway_response = result
+
+        locked_attempt.verified_at = now
+
+        if normalized_gateway_status in (
+            SellerPayoutAttempt.GATEWAY_STATUS_SUCCESS,
+            SellerPayoutAttempt.GATEWAY_STATUS_FAILED,
+        ):
+            locked_attempt.completed_at = now
+
+        locked_attempt.save()
+
         # --------------------------------------------------
-        # STEP 14: Update payout status
+        # STEP 14: Determine whether this is the controlling
+        # attempt for the overall payout
         # --------------------------------------------------
 
-        if verified_status == "success":
+        latest_attempt = (
+            SellerPayoutAttempt.objects
+            .filter(
+                payout=locked_payout,
+                status__in=SUBMITTED_ATTEMPT_STATUSES,
+                submitting_at__isnull=False,
+            )
+            .order_by("-claimed_at", "-pk")
+            .first()
+        )
+
+        is_latest_attempt = (
+            latest_attempt is not None
+            and latest_attempt.pk == locked_attempt.pk
+        )
+
+        # A confirmed success is financially significant.
+        # Never discard it merely because another attempt
+        # exists. Also, never downgrade a payout that is
+        # already confirmed successful.
+        if (
+            locked_payout.status
+            == SellerPayout.STATUS_SUCCESS
+        ):
+            logger.info(
+                "Verified attempt recorded without changing "
+                "already successful payout=%s attempt=%s",
+                locked_payout.pk,
+                locked_attempt.pk,
+            )
+            return "ignored"
+
+        if (
+            locked_payout.status
+            in (
+                SellerPayout.STATUS_REVERSED,
+                SellerPayout.STATUS_REFUNDED,
+            )
+        ):
+            return "ignored"
+
+        # An independently confirmed transfer success
+        # takes precedence over an older failure or
+        # a newer attempt.
+        if normalized_gateway_status == (
+            SellerPayoutAttempt.GATEWAY_STATUS_SUCCESS
+        ):
 
             locked_payout.status = (
                 SellerPayout.STATUS_SUCCESS
             )
 
-            locked_payout.completed_at = (
-                timezone.now()
+            # Preserve the original payout-level PG reference.
+            # Resend attempts keep their own reference on the attempt.
+            if not locked_payout.pg_reference_id:
+                locked_payout.pg_reference_id = pg_reference
+
+            # Preserve original payout metadata during resends.
+            if not locked_attempt.is_resend:
+                locked_payout.fsp_reference_id = (
+                    result.get("fspReferenceId") or ""
+                )
+
+                locked_payout.gateway_response = result
+
+                locked_payout.gateway_verified_at = now
+
+            locked_payout.completed_at = now
+
+            locked_payout.save()
+
+        elif is_latest_attempt:
+
+            # Only the latest attempt may control the
+            # payout's non-success status.
+
+            # Preserve the original payout-level PG reference.
+            # Resend attempts keep their own reference on the attempt.
+            if not locked_payout.pg_reference_id:
+                locked_payout.pg_reference_id = pg_reference
+
+            # Preserve original payout metadata during resends.
+            if not locked_attempt.is_resend:
+                locked_payout.fsp_reference_id = (
+                    result.get("fspReferenceId") or ""
+                )
+
+                locked_payout.gateway_response = result
+
+                locked_payout.gateway_verified_at = now
+
+            # A payout can be declared failed only when every
+            # transfer attempt has an independently verified failure.
+            all_attempts = list(
+                SellerPayoutAttempt.objects
+                .filter(
+                    payout=locked_payout,
+                    status__in=SUBMITTED_ATTEMPT_STATUSES,
+                    submitting_at__isnull=False,
+                )
+                .only("gateway_status", "verified_at")
             )
 
-        elif verified_status in (
-            "failed",
-            "failure",
-        ):
-
-            locked_payout.status = (
-                SellerPayout.STATUS_FAILED
+            all_attempts_failed = bool(all_attempts) and all(
+                item.gateway_status
+                == SellerPayoutAttempt.GATEWAY_STATUS_FAILED
+                and item.verified_at is not None
+                for item in all_attempts
             )
 
-            locked_payout.completed_at = (
-                timezone.now()
-            )
+            if (
+                normalized_gateway_status
+                == SellerPayoutAttempt.GATEWAY_STATUS_FAILED
+                and all_attempts_failed
+            ):
+
+                locked_payout.status = (
+                    SellerPayout.STATUS_FAILED
+                )
+
+                locked_payout.completed_at = now
+
+            else:
+
+                locked_payout.status = (
+                    SellerPayout.STATUS_PROCESSING
+                )
+
+                locked_payout.completed_at = None
+
+            locked_payout.save()
 
         else:
 
-            locked_payout.status = (
-                SellerPayout.STATUS_PROCESSING
+            logger.warning(
+                "Verified stale payout attempt recorded "
+                "without changing payout status: "
+                "payout=%s attempt=%s",
+                locked_payout.pk,
+                locked_attempt.pk,
             )
-
-        # --------------------------------------------------
-        # STEP 15: Save payout
-        # --------------------------------------------------
-
-        locked_payout.save()
 
         logger.info(
             "AzamPay payout callback verified: "
-            "payout=%s, status=%s, pg_reference=%s",
+            "payout=%s attempt=%s gateway_status=%s "
+            "pg_reference=%s",
             locked_payout.pk,
-            locked_payout.status,
+            locked_attempt.pk,
+            normalized_gateway_status,
             pg_reference,
         )
 

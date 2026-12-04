@@ -492,31 +492,89 @@ class SellerPayoutFinalization(models.Model):
     def __str__(self):
         return f"Manual finalization for payout {self.payout_id}"
 
+
 class SellerPayoutAttempt(models.Model):
+    # Submission lifecycle
+    STATUS_AWAITING_APPROVAL = "awaiting_approval"
     STATUS_CLAIMED = "claimed"
     STATUS_SUBMITTING = "submitting"
     STATUS_ACCEPTED = "accepted"
     STATUS_UNKNOWN = "unknown"
     STATUS_CANCELLED = "cancelled"
+    STATUS_REJECTED = "rejected"
 
     STATUS_CHOICES = [
+        (STATUS_AWAITING_APPROVAL, "Awaiting approval"),
         (STATUS_CLAIMED, "Claimed"),
         (STATUS_SUBMITTING, "Submitting"),
         (STATUS_ACCEPTED, "Accepted"),
         (STATUS_UNKNOWN, "Unknown"),
         (STATUS_CANCELLED, "Cancelled before submission"),
+        (STATUS_REJECTED, "Rejected"),
     ]
 
-    payout = models.OneToOneField(
+    # Independently verified gateway outcome
+    GATEWAY_STATUS_PENDING = "pending"
+    GATEWAY_STATUS_PROCESSING = "processing"
+    GATEWAY_STATUS_SUCCESS = "success"
+    GATEWAY_STATUS_FAILED = "failed"
+
+    GATEWAY_STATUS_CHOICES = [
+        ("", "Not verified"),
+        (GATEWAY_STATUS_PENDING, "Pending"),
+        (GATEWAY_STATUS_PROCESSING, "Processing"),
+        (GATEWAY_STATUS_SUCCESS, "Success"),
+        (GATEWAY_STATUS_FAILED, "Failed"),
+    ]
+
+    payout = models.ForeignKey(
         "SellerPayout",
         on_delete=models.PROTECT,
-        related_name="transfer_attempt",
+        related_name="transfer_attempts",
+    )
+
+    # Unique identity for this individual transfer.
+    # Temporarily nullable for a safe staged migration.
+    external_reference_id = models.CharField(
+        max_length=100,
+        unique=True,
+        null=True,
+        blank=True,
+    )
+
+    pg_reference_id = models.CharField(
+        max_length=100,
+        unique=True,
+        null=True,
+        blank=True,
+    )
+
+    fsp_reference_id = models.CharField(
+        max_length=100,
+        blank=True,
     )
 
     status = models.CharField(
         max_length=20,
         choices=STATUS_CHOICES,
         default=STATUS_CLAIMED,
+    )
+
+    gateway_status = models.CharField(
+        max_length=20,
+        choices=GATEWAY_STATUS_CHOICES,
+        default="",
+        blank=True,
+    )
+
+    gateway_response = models.JSONField(
+        null=True,
+        blank=True,
+    )
+
+    verified_at = models.DateTimeField(
+        null=True,
+        blank=True,
     )
 
     claimed_at = models.DateTimeField(
@@ -537,9 +595,82 @@ class SellerPayoutAttempt(models.Model):
         blank=True,
     )
 
+    # Resend identification and two-person authorization.
+    is_resend = models.BooleanField(default=False)
+
+    resend_requested_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="seller_payout_resends_requested",
+    )
+
+    resend_requested_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    resend_approved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="seller_payout_resends_approved",
+    )
+
+    resend_approved_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+    resend_rejected_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="seller_payout_resends_rejected",
+    )
+
+    resend_rejected_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    resend_rejection_reason = models.TextField(
+        blank=True,
+    )
+
+    resend_approval_notes = models.TextField(blank=True)
+
+    resend_executed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="seller_payout_resends_executed",
+    )
+
+    resend_executed_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+    authorization_reason = models.TextField(blank=True)
+
     class Meta:
         verbose_name = "Seller payout attempt"
         verbose_name_plural = "Seller payout attempts"
+        ordering = ["-claimed_at", "-pk"]
+
+        constraints = [
+            models.UniqueConstraint(
+                fields=["payout"],
+                condition=models.Q(
+                    is_resend=True,
+                    status="awaiting_approval",
+                ),
+                name="uniq_pending_resend_attempt",
+            ),
+        ]
 
     def __str__(self):
         return (

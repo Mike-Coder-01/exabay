@@ -54,17 +54,32 @@ def decide_payout_resolution(
     try:
         with transaction.atomic():
 
+            # Read the payout ID without locking the resolution.
+            resolution_data = (
+                SellerPayoutResolution.objects
+                .filter(pk=resolution_id)
+                .values("payout_id")
+                .first()
+            )
+
+            if resolution_data is None:
+                return {
+                    "success": False,
+                    "message": "Resolution not found.",
+                }
+
+            # Always lock payout before resolution.
+            payout = (
+                SellerPayout.objects
+                .select_for_update()
+                .get(pk=resolution_data["payout_id"])
+            )
+
             resolution = (
                 SellerPayoutResolution.objects
                 .select_related("investigation")
                 .select_for_update()
                 .get(pk=resolution_id)
-            )
-
-            payout = (
-                SellerPayout.objects
-                .select_for_update()
-                .get(pk=resolution.payout_id)
             )
 
             if resolution.status != SellerPayoutResolution.STATUS_PENDING:

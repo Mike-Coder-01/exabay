@@ -17,6 +17,13 @@ from django.conf import settings
 
 logger = logging.getLogger(__name__)
 
+def generate_attempt_reference() -> str:
+    """
+    Generate a unique reference for one AzamPay transfer attempt.
+
+    The permanent SellerPayout.order_reference remains unchanged.
+    """
+    return f"AX{uuid.uuid4().hex[:16].upper()}"
 
 # ============================================================
 # AZAMPAY PRODUCTION ENDPOINTS

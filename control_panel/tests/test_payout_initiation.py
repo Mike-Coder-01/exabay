@@ -2,6 +2,7 @@
 from unittest.mock import Mock, patch
 from users.models import SellerSettings
 from django.test import override_settings
+from django.utils import timezone
 from decimal import Decimal
 from control_panel.models import (
     SellerPayout,
@@ -125,6 +126,25 @@ class PayoutInitiationTests(AutomaticPayoutTests):
             ).exists()
         )
 
+    def test_failed_attempt_blocks_new_manual_claim(self):
+        payout = self.create_reserved_manual_payout()
+
+        SellerPayoutAttempt.objects.create(
+            payout=payout,
+            external_reference_id="EXX-MANUAL-FAILED-001",
+            pg_reference_id="PG-MANUAL-FAILED-001",
+            status=SellerPayoutAttempt.STATUS_ACCEPTED,
+            gateway_status=SellerPayoutAttempt.GATEWAY_STATUS_FAILED,
+        )
+
+        attempt = claim_reserved_manual_payout(payout.pk)
+
+        self.assertIsNone(attempt)
+        self.assertEqual(
+            SellerPayoutAttempt.objects.filter(payout=payout).count(),
+            1,
+        )
+
     def test_eligible_payout_can_be_claimed(self):
         payout, attempt = self.create_claimed_payout()
 
@@ -220,6 +240,27 @@ class PayoutInitiationTests(AutomaticPayoutTests):
             1,
         )
 
+    def test_verified_failed_attempt_blocks_new_automatic_claim(self):
+        payout = prepare_automatic_payout(self.fulfillment.pk)
+
+        SellerPayoutAttempt.objects.create(
+            payout=payout,
+            external_reference_id="EXX-FAILED-ATTEMPT-001",
+            pg_reference_id="PG-FAILED-ATTEMPT-001",
+            status=SellerPayoutAttempt.STATUS_ACCEPTED,
+            gateway_status=SellerPayoutAttempt.GATEWAY_STATUS_FAILED,
+            verified_at=None,
+        )
+
+        attempt = claim_payout_for_initiation(payout.pk)
+
+        self.assertIsNone(attempt)
+        self.assertEqual(
+            SellerPayoutAttempt.objects.filter(payout=payout).count(),
+            1,
+        )
+
+
     @patch(
         "control_panel.services.azampay_payouts."
         "create_mobile_money_payout"
@@ -255,6 +296,68 @@ class PayoutInitiationTests(AutomaticPayoutTests):
 
         self.assertTrue(first)
         self.assertFalse(second)
+
+    def test_resend_attempt_cannot_be_marked_submitting(self):
+        _, attempt = self.create_claimed_payout()
+
+        attempt.is_resend = True
+        attempt.save(update_fields=["is_resend"])
+
+        result = mark_payout_submitting(attempt.pk)
+
+        attempt.refresh_from_db()
+
+        self.assertFalse(result)
+        self.assertEqual(
+            attempt.status,
+            SellerPayoutAttempt.STATUS_CLAIMED,
+        )
+        self.assertIsNone(attempt.submitting_at)
+
+    def test_resend_attempt_cannot_use_ordinary_submission(self):
+        _, attempt = self.create_claimed_payout()
+
+        attempt.is_resend = True
+        attempt.save(update_fields=["is_resend"])
+
+        with override_settings(
+            AZAMPAY_AUTOMATIC_DISBURSEMENTS_ENABLED=True
+        ):
+            with (
+                patch(
+                    "control_panel.services.payout_initiation."
+                    "generate_disbursement_token"
+                ) as mock_token,
+                patch(
+                    "control_panel.services.payout_initiation."
+                    "generate_disbursement_checksum"
+                ) as mock_checksum,
+                patch(
+                    "control_panel.services.payout_initiation."
+                    "lookup_seller_name"
+                ) as mock_lookup,
+                patch(
+                    "control_panel.services.payout_initiation."
+                    "create_mobile_money_payout"
+                ) as mock_transfer,
+            ):
+                result = submit_claimed_payout(
+                    attempt.pk,
+                    explicit_manual_authorization=True,
+                )
+
+        attempt.refresh_from_db()
+
+        self.assertFalse(result)
+        self.assertEqual(
+            attempt.status,
+            SellerPayoutAttempt.STATUS_CLAIMED,
+        )
+        mock_token.assert_not_called()
+        mock_checksum.assert_not_called()
+        mock_lookup.assert_not_called()
+        mock_transfer.assert_not_called()
+
 
     # ---------------------------------------------------------
     # 3. AZAMPAY SUBMISSION RESULTS
@@ -315,6 +418,219 @@ class PayoutInitiationTests(AutomaticPayoutTests):
         self.assertEqual(
             payout.status,
             SellerPayout.STATUS_PENDING,
+        )
+
+    def test_late_submission_response_cannot_overwrite_callback_success(self):
+        payout, attempt = self.create_claimed_payout()
+
+        self.assertTrue(mark_payout_submitting(attempt.pk))
+
+        verified_at = timezone.now()
+        callback_response = {
+            "success": True,
+            "status": "success",
+            "source": "independent_callback_verification",
+        }
+
+        attempt.gateway_status = SellerPayoutAttempt.GATEWAY_STATUS_SUCCESS
+        attempt.gateway_response = callback_response
+        attempt.verified_at = verified_at
+        attempt.pg_reference_id = "PG-CALLBACK-SUCCESS-001"
+        attempt.fsp_reference_id = "FSP-CALLBACK-SUCCESS-001"
+        attempt.save(update_fields=[
+            "gateway_status",
+            "gateway_response",
+            "verified_at",
+            "pg_reference_id",
+            "fsp_reference_id",
+        ])
+
+        payout.status = SellerPayout.STATUS_SUCCESS
+        payout.save(update_fields=["status"])
+
+        late_response = Mock(status_code=200)
+        late_response.json.return_value = {
+            "success": True,
+            "pgReferenceId": "PG-LATE-SUBMISSION-001",
+            "status": "processing",
+        }
+
+        result = record_payout_submission_result(
+            attempt.pk,
+            response=late_response,
+        )
+
+        attempt.refresh_from_db()
+        payout.refresh_from_db()
+
+        self.assertTrue(result)
+        self.assertEqual(
+            attempt.status,
+            SellerPayoutAttempt.STATUS_SUBMITTING,
+        )
+        self.assertEqual(
+            attempt.gateway_status,
+            SellerPayoutAttempt.GATEWAY_STATUS_SUCCESS,
+        )
+        self.assertEqual(attempt.gateway_response, callback_response)
+        self.assertEqual(
+            attempt.pg_reference_id,
+            "PG-CALLBACK-SUCCESS-001",
+        )
+        self.assertEqual(
+            attempt.fsp_reference_id,
+            "FSP-CALLBACK-SUCCESS-001",
+        )
+        self.assertEqual(attempt.verified_at, verified_at)
+        self.assertEqual(payout.status, SellerPayout.STATUS_SUCCESS)
+
+    def test_late_timeout_cannot_overwrite_callback_failure(self):
+        payout, attempt = self.create_claimed_payout()
+
+        self.assertTrue(mark_payout_submitting(attempt.pk))
+
+        verified_at = timezone.now()
+        callback_response = {
+            "success": True,
+            "status": "failed",
+            "source": "independent_callback_verification",
+        }
+
+        attempt.gateway_status = SellerPayoutAttempt.GATEWAY_STATUS_FAILED
+        attempt.gateway_response = callback_response
+        attempt.verified_at = verified_at
+        attempt.pg_reference_id = "PG-CALLBACK-FAILED-001"
+        attempt.fsp_reference_id = "FSP-CALLBACK-FAILED-001"
+        attempt.save(update_fields=[
+            "gateway_status",
+            "gateway_response",
+            "verified_at",
+            "pg_reference_id",
+            "fsp_reference_id",
+        ])
+
+        payout.status = SellerPayout.STATUS_FAILED
+        payout.save(update_fields=["status"])
+
+        result = record_payout_submission_result(
+            attempt.pk,
+            response=None,
+        )
+
+        attempt.refresh_from_db()
+        payout.refresh_from_db()
+
+        self.assertTrue(result)
+        self.assertEqual(
+            attempt.status,
+            SellerPayoutAttempt.STATUS_SUBMITTING,
+        )
+        self.assertEqual(
+            attempt.gateway_status,
+            SellerPayoutAttempt.GATEWAY_STATUS_FAILED,
+        )
+        self.assertEqual(attempt.gateway_response, callback_response)
+        self.assertEqual(
+            attempt.pg_reference_id,
+            "PG-CALLBACK-FAILED-001",
+        )
+        self.assertEqual(
+            attempt.fsp_reference_id,
+            "FSP-CALLBACK-FAILED-001",
+        )
+        self.assertEqual(attempt.verified_at, verified_at)
+        self.assertEqual(payout.status, SellerPayout.STATUS_FAILED)
+
+    def test_accepted_resend_preserves_original_payout_metadata(self):
+        payout, attempt = self.create_claimed_payout()
+
+        original_verified_at = timezone.now()
+        original_gateway_response = {
+            "success": True,
+            "status": "failed",
+            "source": "original_verified_attempt",
+        }
+        original_failure_reason = (
+            "Original attempt independently verified failed."
+        )
+
+        payout.status = SellerPayout.STATUS_FAILED
+        payout.pg_reference_id = "PG-ORIGINAL-001"
+        payout.fsp_reference_id = "FSP-ORIGINAL-001"
+        payout.gateway_response = original_gateway_response
+        payout.gateway_verified_at = original_verified_at
+        payout.failure_reason = original_failure_reason
+        payout.initiated_at = original_verified_at
+        payout.completed_at = original_verified_at
+        payout.save()
+
+        attempt.is_resend = True
+        attempt.status = SellerPayoutAttempt.STATUS_SUBMITTING
+        attempt.submitting_at = timezone.now()
+        attempt.save(update_fields=[
+            "is_resend",
+            "status",
+            "submitting_at",
+        ])
+
+        resend_response = Mock(status_code=200)
+        resend_response.json.return_value = {
+            "success": True,
+            "pgReferenceId": "PG-RESEND-001",
+            "fspReferenceId": "FSP-RESEND-001",
+            "status": "processing",
+        }
+
+        result = record_payout_submission_result(
+            attempt.pk,
+            response=resend_response,
+        )
+
+        payout.refresh_from_db()
+        attempt.refresh_from_db()
+
+        self.assertTrue(result)
+        self.assertEqual(
+            attempt.status,
+            SellerPayoutAttempt.STATUS_ACCEPTED,
+        )
+        self.assertEqual(
+            attempt.pg_reference_id,
+            "PG-RESEND-001",
+        )
+        self.assertEqual(
+            attempt.fsp_reference_id,
+            "FSP-RESEND-001",
+        )
+
+        self.assertEqual(payout.status, SellerPayout.STATUS_FAILED)
+        self.assertEqual(
+            payout.pg_reference_id,
+            "PG-ORIGINAL-001",
+        )
+        self.assertEqual(
+            payout.fsp_reference_id,
+            "FSP-ORIGINAL-001",
+        )
+        self.assertEqual(
+            payout.gateway_response,
+            original_gateway_response,
+        )
+        self.assertEqual(
+            payout.gateway_verified_at,
+            original_verified_at,
+        )
+        self.assertEqual(
+            payout.failure_reason,
+            original_failure_reason,
+        )
+        self.assertEqual(
+            payout.initiated_at,
+            original_verified_at,
+        )
+        self.assertEqual(
+            payout.completed_at,
+            original_verified_at,
         )
 
     def test_submission_result_cannot_be_recorded_twice(self):
@@ -513,7 +829,7 @@ class PayoutInitiationTests(AutomaticPayoutTests):
         )
         self.assertEqual(
             mock_transfer.call_args.kwargs["order_reference"],
-            payout.order_reference,
+            attempt.external_reference_id,
         )
         self.assertEqual(
             mock_transfer.call_args.kwargs["phone_number"],

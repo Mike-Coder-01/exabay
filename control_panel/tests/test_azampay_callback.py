@@ -52,13 +52,14 @@ class AzamPayCallbackTests(TestCase):
 
         self.attempt = SellerPayoutAttempt.objects.create(
             payout=self.payout,
+            external_reference_id="EXX-ATTEMPT-TEST-001",
             status=SellerPayoutAttempt.STATUS_SUBMITTING,
             submitting_at=timezone.now(),
         )
 
     def callback_payload(self):
         return {
-            "initiatorReferenceId": "EXX-TEST-001",
+            "initiatorReferenceId": self.attempt.external_reference_id,
             "pgReferenceId": "PG-TEST-001",
             "operator": "Azampesa",
             "amount": "1000",
@@ -80,7 +81,7 @@ class AzamPayCallbackTests(TestCase):
             content_type="application/json",
         )
 
-        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.status_code, 200)
 
         self.payout.refresh_from_db()
 
@@ -93,8 +94,8 @@ class AzamPayCallbackTests(TestCase):
     # TEST 2: Successful AzamPay disbursement
     # --------------------------------------------------
 
-    @patch("control_panel.views.query_payout_status")
-    @patch("control_panel.views.generate_disbursement_token")
+    @patch("control_panel.services.azampay_payout_callbacks.query_payout_status")
+    @patch("control_panel.services.azampay_payout_callbacks.generate_disbursement_token")
     def test_successful_disbursement_callback(
         self,
         mock_token,
@@ -106,7 +107,7 @@ class AzamPayCallbackTests(TestCase):
 
         mock_query.return_value.json.return_value = {
             "success": True,
-            "initiatorReferenceId": "EXX-TEST-001",
+            "initiatorReferenceId": self.attempt.external_reference_id,
             "pgReferenceId": "PG-TEST-001",
             "fspReferenceId": "FSP-TEST-001",
             "amount": "1000",
@@ -151,8 +152,8 @@ class AzamPayCallbackTests(TestCase):
     # TEST 3: Reject mismatched payout amount
     # --------------------------------------------------
 
-    @patch("control_panel.views.query_payout_status")
-    @patch("control_panel.views.generate_disbursement_token")
+    @patch("control_panel.services.azampay_payout_callbacks.query_payout_status")
+    @patch("control_panel.services.azampay_payout_callbacks.generate_disbursement_token")
     def test_rejects_mismatched_amount(
         self,
         mock_token,
@@ -164,7 +165,7 @@ class AzamPayCallbackTests(TestCase):
 
         mock_query.return_value.json.return_value = {
             "success": True,
-            "initiatorReferenceId": "EXX-TEST-001",
+            "initiatorReferenceId": self.attempt.external_reference_id,
             "pgReferenceId": "PG-TEST-001",
             "fspReferenceId": "FSP-TEST-001",
             "amount": "500",
@@ -201,8 +202,8 @@ class AzamPayCallbackTests(TestCase):
     # TEST 4: Handle duplicate successful callbacks
     # --------------------------------------------------
 
-    @patch("control_panel.views.query_payout_status")
-    @patch("control_panel.views.generate_disbursement_token")
+    @patch("control_panel.services.azampay_payout_callbacks.query_payout_status")
+    @patch("control_panel.services.azampay_payout_callbacks.generate_disbursement_token")
     def test_duplicate_success_callback(
         self,
         mock_token,
@@ -214,7 +215,7 @@ class AzamPayCallbackTests(TestCase):
 
         mock_query.return_value.json.return_value = {
             "success": True,
-            "initiatorReferenceId": "EXX-TEST-001",
+            "initiatorReferenceId": self.attempt.external_reference_id,
             "pgReferenceId": "PG-TEST-001",
             "fspReferenceId": "FSP-TEST-001",
             "amount": "1000",
@@ -279,8 +280,8 @@ class AzamPayCallbackTests(TestCase):
     # TEST 5: Handle failed AzamPay disbursement
     # --------------------------------------------------
 
-    @patch("control_panel.views.query_payout_status")
-    @patch("control_panel.views.generate_disbursement_token")
+    @patch("control_panel.services.azampay_payout_callbacks.query_payout_status")
+    @patch("control_panel.services.azampay_payout_callbacks.generate_disbursement_token")
     def test_failed_disbursement_callback(
         self,
         mock_token,
@@ -292,7 +293,7 @@ class AzamPayCallbackTests(TestCase):
 
         mock_query.return_value.json.return_value = {
             "success": True,
-            "initiatorReferenceId": "EXX-TEST-001",
+            "initiatorReferenceId": self.attempt.external_reference_id,
             "pgReferenceId": "PG-TEST-001",
             "fspReferenceId": "FSP-FAILED-001",
             "amount": "1000",
@@ -349,7 +350,7 @@ class AzamPayCallbackTests(TestCase):
 
         self.payout.refresh_from_db()
 
-        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.status_code, 200)
 
         self.assertEqual(
             self.payout.status,

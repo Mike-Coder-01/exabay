@@ -354,6 +354,102 @@
                 </div>
               {% endif %}
 
+              {% if payout.status == "failed" %}
+                <section class="mobile-money-note">
+                  <strong>Transfer attempt history</strong>
+
+                  {% for attempt in payout.transfer_attempts.all %}
+                    <div style="margin-top: 12px;">
+                      <p>
+                        <strong>Attempt #{{ attempt.id }}</strong>
+                        — {{ attempt.get_status_display }}
+                        {% if attempt.is_resend %}(Resend){% endif %}
+                      </p>
+
+                      <p>External reference: {{ attempt.external_reference_id|default:"—" }}</p>
+                      <p>Gateway status: {{ attempt.get_gateway_status_display|default:"Not verified" }}</p>
+                      <p>Provider reference: {{ attempt.pg_reference_id|default:"—" }}</p>
+
+                      {% if attempt.error_message %}
+                        <p>Attempt error: {{ attempt.error_message }}</p>
+                      {% endif %}
+
+                      {% if attempt.is_resend %}
+                        <p>Reason: {{ attempt.authorization_reason|default:"—" }}</p>
+                        <p>Requested by: {{ attempt.resend_requested_by|default:"—" }}</p>
+
+                        {% if attempt.resend_approved_by %}
+                          <p>Approved by: {{ attempt.resend_approved_by }}</p>
+                          <p>Approval notes: {{ attempt.resend_approval_notes|default:"—" }}</p>
+                        {% endif %}
+
+                        {% if attempt.resend_rejected_by %}
+                          <p>Rejected by: {{ attempt.resend_rejected_by }}</p>
+                          <p>Rejection reason: {{ attempt.resend_rejection_reason|default:"—" }}</p>
+                        {% endif %}
+
+                        {% if attempt.resend_executed_by %}
+                          <p>Executed by: {{ attempt.resend_executed_by }}</p>
+                        {% endif %}
+
+                        {% if attempt.status == "awaiting_approval" and attempt.resend_requested_by_id != request.user.id %}
+                          <form method="post" action="{% url 'control_panel:decide_seller_payout_resend' attempt.id %}">
+                            {% csrf_token %}
+                            <label for="resend-notes-{{ attempt.id }}">Decision notes</label>
+                            <textarea
+                              id="resend-notes-{{ attempt.id }}"
+                              name="approval_notes"
+                              minlength="10"
+                              required
+                              rows="3"
+                            ></textarea>
+
+                            <button class="btn btn--primary" type="submit" name="decision" value="approve">
+                              Approve resend
+                            </button>
+
+                            <button class="btn btn--outline" type="submit" name="decision" value="reject">
+                              Reject resend
+                            </button>
+                          </form>
+                        {% endif %}
+
+                        {% if attempt.status == "claimed" and attempt.resend_approved_by_id == request.user.id and attempt.resend_requested_by_id != request.user.id %}
+                          <div class="mobile-money-note">
+                            <strong>Final transfer authorization</strong>
+                            <span>Executing this approved resend will submit a new mobile money transfer to AzamPay.</span>
+                          </div>
+
+                          <form method="post" action="{% url 'control_panel:execute_seller_payout_resend' attempt.id %}">
+                            {% csrf_token %}
+                            <button class="btn btn--primary" type="submit">
+                              Execute approved resend
+                            </button>
+                          </form>
+                        {% endif %}
+                      {% endif %}
+                    </div>
+                  {% empty %}
+                    <p>No transfer attempts recorded.</p>
+                  {% endfor %}
+                </section>
+
+                <form method="post" action="{% url 'control_panel:request_seller_payout_resend' payout.id %}">
+                  {% csrf_token %}
+                  <label for="resend-reason-{{ payout.id }}">Reason for requesting a resend</label>
+                  <textarea
+                    id="resend-reason-{{ payout.id }}"
+                    name="reason"
+                    minlength="10"
+                    required
+                    rows="3"
+                  ></textarea>
+                  <button class="btn btn--outline" type="submit">
+                    Request payout resend
+                  </button>
+                </form>
+              {% endif %}
+
               <div class="product-detail__actions">
                 {% if payout.status == "pending" or payout.status == "processing" or payout.status == "failed" %}
                   <a class="btn btn--outline" href="{% url 'control_panel:investigate_seller_payout' payout.id %}">

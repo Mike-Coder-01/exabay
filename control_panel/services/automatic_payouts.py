@@ -1,12 +1,9 @@
 
 from decimal import Decimal
-
 from django.db import transaction
 from django.db.models import Q
-
 from orders.models import OrderItem, SellerFulfillment
 from users.models import SellerProfile
-
 from control_panel.models import (
     SellerPayout,
     SellerPayoutReservation,
@@ -16,25 +13,6 @@ from control_panel.services.azampay_payouts import (
     get_azampay_provider,
 )
 from users.models import SellerProfile, SellerSettings
-
-
-
-from decimal import Decimal
-
-from django.db import transaction
-from django.db.models import Q
-
-from orders.models import OrderItem, SellerFulfillment
-from users.models import SellerProfile, SellerSettings
-
-from control_panel.models import (
-    SellerPayout,
-    SellerPayoutReservation,
-)
-from control_panel.payout_services import generate_payout_reference
-from control_panel.services.azampay_payouts import (
-    get_azampay_provider,
-)
 
 
 def prepare_automatic_payout(fulfillment_id):

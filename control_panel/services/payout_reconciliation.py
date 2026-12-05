@@ -157,9 +157,19 @@ def reconcile_seller_payout(payout_id):
             verified.get("status", "")
         ).strip().lower()
 
+        operator = str(
+            verified.get("operator", "")
+        ).strip().casefold()
+
+        expected_operator = expected_provider.strip().casefold()
+
+        # AzamPay may return its gateway operator identifier
+        # independently of the destination mobile network.
+        azampay_gateway_operators = {"azampesa"}
+
         provider_matches = (
-            str(verified.get("operator", "")).strip().lower()
-            == expected_provider.strip().lower()
+            operator == expected_operator
+            or operator in azampay_gateway_operators
         )
 
         if not provider_matches and gateway_status not in (

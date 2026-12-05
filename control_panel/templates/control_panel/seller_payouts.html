@@ -463,16 +463,14 @@
                     <span>Request resolution</span>
                   </a>
                 {% endif %}
-                {% if payout.status == "pending" or payout.status == "processing" %}
-                  {% if payout.pg_reference_id %}
-                    <form method="post" action="{% url 'control_panel:reconcile_payout' payout.id %}">
-                      {% csrf_token %}
-                      <button class="btn btn--primary" type="submit">
-                        <i class="fa-solid fa-shield-halved" style="margin-right: 5px;" aria-hidden="true"></i>
-                        <span>Reconcile payout</span>
-                      </button>
-                    </form>
-                  {% endif %}
+                {% if payout.status == "pending" or payout.status == "processing" or payout.status == "failed" %}
+                  <form method="post" action="{% url 'control_panel:reconcile_payout' payout.id %}">
+                    {% csrf_token %}
+                    <button class="btn btn--primary" type="submit">
+                      <i class="fa-solid fa-shield-halved" style="margin-right: 5px;" aria-hidden="true"></i>
+                      <span>Reconcile payout</span>
+                    </button>
+                  </form>
                 {% endif %}
             
                 {% if payout.status == "previewed" %}

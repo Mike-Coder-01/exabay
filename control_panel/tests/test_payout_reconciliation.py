@@ -204,7 +204,7 @@ class PayoutReconciliationTests(TestCase):
         "control_panel.services.payout_reconciliation."
         "generate_disbursement_token"
     )
-    def test_successful_transaction_rejects_operator_mismatch(
+    def test_successful_transaction_accepts_azampay_operator(
         self,
         mock_token,
         mock_query,
@@ -216,6 +216,51 @@ class PayoutReconciliationTests(TestCase):
         mock_query.return_value = self.gateway_response(
             status="success",
             operator="Azampesa",
+        )
+
+        result = reconcile_seller_payout(self.payout.pk)
+
+        self.payout.refresh_from_db()
+        self.attempt.refresh_from_db()
+
+        self.assertTrue(result["success"])
+        self.assertEqual(
+            self.payout.status,
+            SellerPayout.STATUS_SUCCESS,
+        )
+        self.assertIsNotNone(self.payout.gateway_verified_at)
+        self.assertEqual(
+            self.attempt.gateway_status,
+            SellerPayoutAttempt.GATEWAY_STATUS_SUCCESS,
+        )
+        self.assertIsNotNone(self.attempt.verified_at)
+
+        mock_query.assert_called_once_with(
+            token="fake-token",
+            pg_reference_id="PG-RECON-001",
+            bank_name="Halotel",
+        )
+
+    @patch(
+        "control_panel.services.payout_reconciliation."
+        "query_payout_status"
+    )
+    @patch(
+        "control_panel.services.payout_reconciliation."
+        "generate_disbursement_token"
+    )
+    def test_successful_transaction_rejects_unknown_operator(
+        self,
+        mock_token,
+        mock_query,
+    ):
+        self.payout.channel_provider = "Halotel"
+        self.payout.save(update_fields=["channel_provider"])
+
+        mock_token.return_value = "fake-token"
+        mock_query.return_value = self.gateway_response(
+            status="success",
+            operator="unknown_operator",
         )
 
         result = reconcile_seller_payout(self.payout.pk)

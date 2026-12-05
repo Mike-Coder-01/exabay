@@ -23,7 +23,6 @@ from .payout_services import (
     extract_total_deducted,
     generate_payout_reference,
     generate_token,
-    preview_mobile_money_payout,
     query_payout_status,
     retrieve_account_balance,
 )
@@ -73,6 +72,7 @@ from control_panel.services.payout_initiation import (
     record_name_lookup_failure,
 )
 from control_panel.services.azampay_payouts import (
+    get_azampay_provider,
     lookup_seller_name,
     validate_name_lookup_response,
 )
@@ -744,54 +744,43 @@ def preview_seller_payout(request, seller_id):
         return redirect("control_panel:seller_payouts")
 
     # --------------------------------------------------
-    # STEP 2: Request ClickPesa preview
+    # STEP 2: Prepare local AzamPay payout preview
     # --------------------------------------------------
 
-    token = generate_token()
+    seller_settings = get_seller_settings(seller)
 
-    if not token:
+    try:
+        bank_name = get_azampay_provider(seller_settings)
+    except ValueError:
+        logger.warning(
+            "Payout preview blocked: missing or unsupported "
+            "AzamPay provider for seller=%s",
+            seller.pk,
+        )
         messages.error(
             request,
-            "Could not authenticate with ClickPesa."
+            "Seller has no supported AzamPay payout provider. "
+            "Please update the seller's payout settings."
         )
         return redirect("control_panel:seller_payouts")
 
+    if not account_name or not account_name.strip():
+        messages.error(
+            request,
+            "Seller payout account name is missing."
+        )
+        return redirect("control_panel:seller_payouts")
+
+    # Generate the payout reference locally.
+    # No gateway request or money transfer occurs here.
     order_reference = generate_payout_reference()
 
-    response = preview_mobile_money_payout(
-        token,
-        amount,
-        order_reference,
-        phone_number,
-    )
-
-    if response is None:
-        messages.error(
-            request,
-            "Could not reach ClickPesa payout preview."
-        )
-        return redirect("control_panel:seller_payouts")
-
-    payload = parse_response_json(response)
-
-    if response.status_code != 200:
-        error_message = (
-            payload.get("message", "Payout preview failed.")
-            if isinstance(payload, dict)
-            else "Payout preview failed."
-        )
-
-        messages.error(request, error_message)
-        return redirect("control_panel:seller_payouts")
-
-    if not isinstance(payload, dict):
-        messages.error(
-            request,
-            "ClickPesa returned an unexpected preview response."
-        )
-        return redirect("control_panel:seller_payouts")
-
-    # --------------------------------------------------
+    preview_payload = {
+        "provider": "AzamPay",
+        "bankName": bank_name,
+        "previewOnly": True,
+        "gatewayFeeConfirmed": False,
+    }
     # STEP 3: Revalidate and save the preview
     # --------------------------------------------------
 
@@ -845,10 +834,21 @@ def preview_seller_payout(request, seller_id):
             Decimal("0.00"),
         )
 
-        if current_amount != amount:
+        current_gross_amount = sum(
+            (
+                item.price * item.quantity
+                for item in current_items
+            ),
+            Decimal("0.00"),
+        )
+
+        if (
+            current_amount != amount
+            or current_gross_amount != gross_amount
+        ):
             messages.error(
                 request,
-                "Seller payout amount changed. "
+                "Payout amounts changed during preview. "
                 "Please generate a new preview."
             )
             return redirect("control_panel:seller_payouts")
@@ -865,14 +865,10 @@ def preview_seller_payout(request, seller_id):
             account_name=account_name,
             order_reference=order_reference,
             status=SellerPayout.STATUS_PREVIEWED,
-            channel_provider=payload.get(
-                "channelProvider", ""
-            ),
-            clickpesa_fee=extract_payout_fee(payload),
-            clickpesa_total_deducted=extract_total_deducted(
-                payload
-            ),
-            preview_response=payload,
+            channel_provider=bank_name,
+            clickpesa_fee=Decimal("0.00"),
+            clickpesa_total_deducted=Decimal("0.00"),
+            preview_response=preview_payload,
         )
 
         payout.order_items.set(current_items)

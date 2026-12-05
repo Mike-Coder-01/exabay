@@ -78,11 +78,11 @@
               </div>
               <div class="metric">
                 <span class="metric__label">Gateway fee</span>
-                <strong>Tsh {{ preview_payout.clickpesa_fee|floatformat:"0"|intcomma }}</strong>
+                <strong>Not confirmed</strong>
               </div>
               <div class="metric">
                 <span class="metric__label">Total gateway deduction</span>
-                <strong>Tsh {{ preview_payout.clickpesa_total_deducted|floatformat:"0"|intcomma }}</strong>
+                <strong>Not available before transfer</strong>
               </div>
               <div class="metric">
                 <span class="metric__label">Receiver</span>
@@ -92,7 +92,10 @@
 
             <div class="mobile-money-note">
               <strong>Final confirmation required</strong>
-              <span>Clicking confirm will initiate the real provider mobile money payout to the seller wallet.</span>
+              <span>
+                Confirming will verify the recipient through AzamPay
+                and initiate the real mobile money payout if verification succeeds.
+              </span>
             </div>
 
             <div class="product-detail__actions">

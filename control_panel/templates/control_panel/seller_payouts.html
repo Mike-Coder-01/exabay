@@ -348,7 +348,7 @@
                               <div class="pd-fact"><dt>External reference</dt><dd class="pd-ref">{{ attempt.external_reference_id|default:"—" }}</dd></div>
                               <div class="pd-fact"><dt>PG reference</dt><dd class="pd-ref">{{ attempt.pg_reference_id|default:"—" }}</dd></div>
                               <div class="pd-fact"><dt>FSP reference</dt><dd class="pd-ref">{{ attempt.fsp_reference_id|default:"—" }}</dd></div>
-                              <div class="pd-fact"><dt>Submitted</dt><dd>{{ attempt.submitted_at|date:"M d, H:i"|default:"—" }}</dd></div>
+                              <div class="pd-fact"><dt>Submitted</dt><dd>{{ attempt.submitting_at|date:"M d, H:i"|default:"—" }}</dd></div>
                               <div class="pd-fact"><dt>Verified with AzamPay</dt><dd>{{ attempt.verified_at|date:"M d, H:i"|default:"—" }}</dd></div>
                             </dl>
 

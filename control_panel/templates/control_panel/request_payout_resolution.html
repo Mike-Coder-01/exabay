@@ -1,103 +1,175 @@
+{% extends 'main/base.html' %}
+{% load static %}
+{% load humanize %}
+{% block title %}Request Payout Resolution | Exxabay{% endblock %}
+{% block content %}
+{% include 'partials/header_bar.html' %}
+<link rel="stylesheet" href="{% static 'css/payouts-dashboard.css' %}">
+<style>
+/* Form-field styling, written to work for any Django widget (text, select, textarea, radio lists) */
+.pd .pd-fields input:not([type=checkbox]):not([type=radio]):not([type=hidden]),
+.pd .pd-fields select,
+.pd .pd-fields textarea {
+  display: block; width: 100%; min-height: 42px; padding: 9px 12px; margin: 0;
+  border: 1px solid #cfd8e6; border-radius: 8px; background: #fff;
+  font: inherit; color: #1f2937; box-shadow: none;
+}
+.pd .pd-fields textarea { min-height: 120px; resize: vertical; }
+.pd .pd-fields select { appearance: auto; cursor: pointer; }
+.pd .pd-fields input:focus, .pd .pd-fields select:focus, .pd .pd-fields textarea:focus {
+  outline: 3px solid rgba(15,163,151,.35); outline-offset: 1px; border-color: #0fa397;
+}
+.pd .pd-field-row > label { display: block; margin: 0 0 6px; font-weight: 700; font-size: .9rem; }
+.pd .pd-fields ul, .pd .pd-fields [role=radiogroup], .pd .pd-fields div[id^=id_] { list-style: none; margin: 0; padding: 0; }
+.pd .pd-fields ul { display: grid; gap: 8px; }
+.pd .pd-fields li { margin: 0; }
+.pd .pd-fields label:has(> input[type=radio]),
+.pd .pd-fields label:has(> input[type=checkbox]) {
+  display: flex; align-items: center; gap: 10px; margin: 0 0 8px;
+  padding: 10px 12px; border: 1px solid #cfd8e6; border-radius: 8px;
+  background: #fff; font-weight: 600; cursor: pointer;
+}
+.pd .pd-fields label:has(> input:checked) { border-color: #0fa397; background: #eaf6f5; }
+.pd .pd-fields input[type=radio], .pd .pd-fields input[type=checkbox] { accent-color: #0fa397; width: 18px; height: 18px; margin: 0; }
+</style>
 
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Request Payout Resolution</title>
-</head>
-<body>
+<div class="pd">
 
-<h2>Request Manual Payout Resolution</h2>
+  <!-- ================= SIDEBAR ================= -->
+  <nav class="pd-nav" aria-label="Control panel sections">
+    <p class="pd-nav__title">Control panel</p>
+    <a href="{% url 'control_panel:dashboard' %}"><i class="fa-solid fa-gauge" aria-hidden="true"></i> Overview</a>
+    <a href="{% url 'control_panel:seller_payouts' %}" class="is-active"><i class="fa-solid fa-money-bill-transfer" aria-hidden="true"></i> Seller payouts</a>
+    <div class="pd-nav__sep"></div>
+    <a href="{% url 'control_panel:seller_payouts' %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to payouts</a>
+  </nav>
 
-<p>
-    <strong>Reference:</strong>
-    {{ payout.order_reference }}
-</p>
+  <main class="pd-main">
 
-<p>
-    <strong>Amount:</strong>
-    {{ payout.amount }} {{ payout.currency }}
-</p>
+    <!-- ================= HEADER ================= -->
+    <header class="pd-head">
+      <div>
+        <h1>Request payout resolution</h1>
+        <p>Ask for a manual resolution of an uncertain payout, based on an investigation you have already recorded. Submitting this does not send money.</p>
+      </div>
+      <a class="pd-btn" href="{% url 'control_panel:seller_payouts' %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to payouts</a>
+    </header>
 
-<p>
-    <strong>Current Status:</strong>
-    {{ payout.get_status_display }}
-</p>
+    {% for message in messages %}
+      <div class="pd-alert pd-alert--info" role="status">
+        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+        <div><strong>{{ message }}</strong></div>
+      </div>
+    {% endfor %}
 
-{% if pending_resolution %}
-    <p>
-        A resolution request is already awaiting approval.
-        Reference #{{ pending_resolution.pk }}.
-    </p>
-{% endif %}
+    <!-- ================= PAYOUT SUMMARY ================= -->
+    <section class="pd-panel" aria-labelledby="summary-title">
+      <div class="pd-panel__head">
+        <div>
+          <h3 id="summary-title">Payout #{{ payout.id }}</h3>
+          <p>Exxabay reference {{ payout.order_reference }}</p>
+        </div>
+        {% if payout.status == "success" %}<span class="pd-pill pd-pill--ok">{{ payout.get_status_display }}</span>
+        {% elif payout.status == "failed" or payout.status == "reversed" or payout.status == "refunded" %}<span class="pd-pill pd-pill--bad">{{ payout.get_status_display }}</span>
+        {% else %}<span class="pd-pill pd-pill--warn">{{ payout.get_status_display }}</span>{% endif %}
+      </div>
+      <dl class="pd-facts" style="margin:0;">
+        <div class="pd-fact pd-fact--key"><dt>Amount</dt><dd>{{ payout.currency|default:"Tsh" }} {{ payout.amount|floatformat:"0"|intcomma }}</dd></div>
+        <div class="pd-fact"><dt>Reference</dt><dd class="pd-ref">{{ payout.order_reference }}</dd></div>
+        <div class="pd-fact"><dt>Current status</dt><dd>{{ payout.get_status_display }}</dd></div>
+      </dl>
+    </section>
 
-{% if investigations and not pending_resolution %}
+    {% if pending_resolution %}
+      <!-- ================= ALREADY PENDING ================= -->
+      <div class="pd-alert pd-alert--warn" role="status">
+        <i class="fa-solid fa-hourglass-half" aria-hidden="true"></i>
+        <div>
+          <strong>A resolution request is already waiting for review</strong>
+          <span>Request #{{ pending_resolution.pk }} must be reviewed before another can be submitted.</span>
+        </div>
+      </div>
 
-    <form method="post">
-        {% csrf_token %}
+    {% elif investigations %}
+      <!-- ================= REQUEST FORM ================= -->
+      <div class="pd-split pd-split--wide">
+        <section class="pd-panel" aria-labelledby="request-title">
+          <div class="pd-panel__head">
+            <div><h3 id="request-title">Resolution request</h3><p>Choose the investigation that backs this request and describe your evidence.</p></div>
+          </div>
 
-        {{ form.non_field_errors }}
+          <form method="post" novalidate>
+            {% csrf_token %}
+            {% if form.non_field_errors %}
+              <div class="pd-alert pd-alert--bad" role="alert" style="margin-bottom:16px;">
+                <i class="fa-solid fa-circle-xmark" aria-hidden="true"></i>
+                <div>{{ form.non_field_errors }}</div>
+              </div>
+            {% endif %}
 
-        <label for="investigation">
-            Select Investigation
-        </label>
+            <div class="pd-fields">
+              <div class="pd-field-row">
+                <label for="investigation">Investigation *</label>
+                <select id="investigation" name="investigation_id" required>
+                  <option value="">Select an investigation</option>
+                  {% for investigation in investigations %}
+                    <option value="{{ investigation.pk }}">#{{ investigation.pk }}, {{ investigation.get_outcome_display }}, {{ investigation.created_at|date:"M d, Y H:i" }}</option>
+                  {% endfor %}
+                </select>
+                {% for error in form.investigation_id.errors %}<p class="pd-error" role="alert">{{ error }}</p>{% endfor %}
+              </div>
 
-        <select
-            id="investigation"
-            name="investigation_id"
-            required
-        >
-            <option value="">Select investigation</option>
+              {% for field in form %}
+                {% if field.name != "investigation_id" %}
+                  <div class="pd-field-row">
+                    <label for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %} *{% endif %}</label>
+                    {{ field }}
+                    {% if field.help_text %}<p class="pd-help">{{ field.help_text }}</p>{% endif %}
+                    {% for error in field.errors %}<p class="pd-error" role="alert">{{ error }}</p>{% endfor %}
+                  </div>
+                {% endif %}
+              {% endfor %}
+            </div>
 
-            {% for investigation in investigations %}
-                <option value="{{ investigation.pk }}">
-                    #{{ investigation.pk }} —
-                    {{ investigation.get_outcome_display }}
-                    — {{ investigation.created_at }}
-                </option>
-            {% endfor %}
-        </select>
+            <div class="pd-alert pd-alert--warn" style="margin:18px 0;">
+              <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+              <div>
+                <strong>This is a request, not a transfer</strong>
+                <span>An administrator reviews it before the payout changes. It never sends money by itself.</span>
+              </div>
+            </div>
 
-        {{ form.investigation_id.errors }}
+            <div class="pd-actions">
+              <button type="submit" class="pd-btn pd-btn--primary"><i class="fa-solid fa-paper-plane" aria-hidden="true"></i> Submit resolution request</button>
+              <a class="pd-btn" href="{% url 'control_panel:seller_payouts' %}">Cancel</a>
+            </div>
+          </form>
+        </section>
 
-        <p>
-            {{ form.proposed_outcome.label_tag }}
-            {{ form.proposed_outcome }}
-            {{ form.proposed_outcome.errors }}
-        </p>
+        <aside class="pd-panel" aria-labelledby="tips-title">
+          <div class="pd-panel__head"><div><h3 id="tips-title">Before you submit</h3></div></div>
+          <p class="pd-note">Use the provider reference from AzamPay and describe exactly where your evidence came from, so the reviewer can check it independently.</p>
+          <div class="pd-alert pd-alert--bad" role="alert">
+            <i class="fa-solid fa-ban" aria-hidden="true"></i>
+            <div><strong>Never retry an unknown transfer</strong><span>Do not start a new payment while the first one may have succeeded.</span></div>
+          </div>
+        </aside>
+      </div>
 
-        <p>
-            {{ form.provider_reference.label_tag }}
-            {{ form.provider_reference }}
-            {{ form.provider_reference.errors }}
-        </p>
+    {% else %}
+      <!-- ================= NO INVESTIGATION ================= -->
+      <div class="pd-panel pd-empty">
+        <h3>Investigate this payout first</h3>
+        <p>A resolution request needs an investigation with a confirmed outcome. None is available yet.</p>
+        <div class="pd-actions" style="justify-content:center;margin-top:16px;">
+          <a class="pd-btn pd-btn--primary" href="{% url 'control_panel:investigate_seller_payout' payout.id %}"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Investigate payout</a>
+        </div>
+      </div>
+    {% endif %}
 
-        <p>
-            {{ form.evidence.label_tag }}
-            {{ form.evidence }}
-            {{ form.evidence.errors }}
-        </p>
+  </main>
+</div>
 
-        <button type="submit">
-            Submit Resolution Request
-        </button>
-    </form>
-
-{% elif not pending_resolution %}
-
-    <p>
-        No investigation with a confirmed outcome is available.
-        Investigate this payout first.
-    </p>
-
-{% endif %}
-
-<p>
-    <a href="{% url 'control_panel:seller_payouts' %}">
-        Back to Seller Payouts
-    </a>
-</p>
-
-</body>
-</html>
+{% include 'partials/footer.html' %}
+<script src="{% static 'js/scripts.js' %}"></script>
+{% endblock %}

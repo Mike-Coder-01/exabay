@@ -1,57 +1,156 @@
-
-{% extends "main/base.html" %}
-
+{% extends 'main/base.html' %}
+{% load static %}
+{% load humanize %}
+{% block title %}Finalize Payout | Exxabay{% endblock %}
 {% block content %}
-<main class="container" style="max-width: 760px; margin: 40px auto; padding: 20px;">
+{% include 'partials/header_bar.html' %}
+<link rel="stylesheet" href="{% static 'css/payouts-dashboard.css' %}">
+<style>
+/* Form-field styling, written to work for any Django widget (text, select, textarea, radio lists) */
+.pd .pd-fields input:not([type=checkbox]):not([type=radio]):not([type=hidden]),
+.pd .pd-fields select,
+.pd .pd-fields textarea {
+  display: block; width: 100%; min-height: 42px; padding: 9px 12px; margin: 0;
+  border: 1px solid #cfd8e6; border-radius: 8px; background: #fff;
+  font: inherit; color: #1f2937; box-shadow: none;
+}
+.pd .pd-fields textarea { min-height: 120px; resize: vertical; }
+.pd .pd-fields select { appearance: auto; cursor: pointer; }
+.pd .pd-fields input:focus, .pd .pd-fields select:focus, .pd .pd-fields textarea:focus {
+  outline: 3px solid rgba(15,163,151,.35); outline-offset: 1px; border-color: #0fa397;
+}
+.pd .pd-field-row > label { display: block; margin: 0 0 6px; font-weight: 700; font-size: .9rem; }
+.pd .pd-fields ul, .pd .pd-fields [role=radiogroup], .pd .pd-fields div[id^=id_] { list-style: none; margin: 0; padding: 0; }
+.pd .pd-fields ul { display: grid; gap: 8px; }
+.pd .pd-fields li { margin: 0; }
+.pd .pd-fields label:has(> input[type=radio]),
+.pd .pd-fields label:has(> input[type=checkbox]) {
+  display: flex; align-items: center; gap: 10px; margin: 0 0 8px;
+  padding: 10px 12px; border: 1px solid #cfd8e6; border-radius: 8px;
+  background: #fff; font-weight: 600; cursor: pointer;
+}
+.pd .pd-fields label:has(> input:checked) { border-color: #0fa397; background: #eaf6f5; }
+.pd .pd-fields input[type=radio], .pd .pd-fields input[type=checkbox] { accent-color: #0fa397; width: 18px; height: 18px; margin: 0; }
+</style>
 
-    <h1>Manual payout finalization</h1>
+<div class="pd">
 
-    <p>
-        Payout reference:
-        <strong>{{ resolution.payout.order_reference }}</strong>
-    </p>
+  <!-- ================= SIDEBAR ================= -->
+  <nav class="pd-nav" aria-label="Control panel sections">
+    <p class="pd-nav__title">Control panel</p>
+    <a href="{% url 'control_panel:dashboard' %}"><i class="fa-solid fa-gauge" aria-hidden="true"></i> Overview</a>
+    <a href="{% url 'control_panel:seller_payouts' %}" class="is-active"><i class="fa-solid fa-money-bill-transfer" aria-hidden="true"></i> Seller payouts</a>
+    <div class="pd-nav__sep"></div>
+    <a href="{% url 'control_panel:seller_payouts' %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to payouts</a>
+  </nav>
 
-    <p>
-        Approved outcome:
-        <strong>{{ resolution.get_proposed_outcome_display }}</strong>
-    </p>
+  <main class="pd-main">
 
-    <p>
-        Requested by: {{ resolution.requested_by }}
-    </p>
+    <!-- ================= HEADER ================= -->
+    <header class="pd-head">
+      <div>
+        <h1>Finalize payout manually</h1>
+        <p>Record the final outcome of an approved resolution. This does not send money to the seller.</p>
+      </div>
+      <a class="pd-btn" href="{% url 'control_panel:seller_payouts' %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to payouts</a>
+    </header>
 
-    <p>
-        Approved by: {{ resolution.approved_by }}
-    </p>
+    {% for message in messages %}
+      <div class="pd-alert pd-alert--info" role="status">
+        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+        <div><strong>{{ message }}</strong></div>
+      </div>
+    {% endfor %}
 
-    <p>
-        Current payout status:
-        <strong>{{ resolution.payout.get_status_display }}</strong>
-    </p>
+    <!-- ================= PROGRESS ================= -->
+    <section class="pd-panel" aria-label="Resolution progress">
+      <ol class="pd-steps" style="grid-template-columns:repeat(3,1fr);margin:0;">
+        <li class="pd-step is-done">Requested</li>
+        <li class="pd-step is-done">Approved</li>
+        <li class="pd-step is-current">Finalize</li>
+      </ol>
+    </section>
 
-    <p>
-        This action records a final payout outcome.
-        It does not send money to the seller.
-    </p>
+    <!-- ================= SUMMARY ================= -->
+    <section class="pd-panel" aria-labelledby="summary-title">
+      <div class="pd-panel__head">
+        <div>
+          <h3 id="summary-title">Approved resolution</h3>
+          <p>Payout reference {{ resolution.payout.order_reference }}</p>
+        </div>
+        {% if resolution.payout.status == "success" %}<span class="pd-pill pd-pill--ok">{{ resolution.payout.get_status_display }}</span>
+        {% elif resolution.payout.status == "failed" or resolution.payout.status == "reversed" or resolution.payout.status == "refunded" %}<span class="pd-pill pd-pill--bad">{{ resolution.payout.get_status_display }}</span>
+        {% else %}<span class="pd-pill pd-pill--warn">{{ resolution.payout.get_status_display }}</span>{% endif %}
+      </div>
+      <dl class="pd-facts" style="margin:0;">
+        <div class="pd-fact pd-fact--key"><dt>Approved outcome</dt><dd>{{ resolution.get_proposed_outcome_display }}</dd></div>
+        <div class="pd-fact"><dt>Seller amount</dt><dd>Tsh {{ resolution.payout.amount|floatformat:"0"|intcomma }}</dd></div>
+        <div class="pd-fact"><dt>Requested by</dt><dd>{{ resolution.requested_by }}</dd></div>
+        <div class="pd-fact"><dt>Approved by</dt><dd>{{ resolution.approved_by|default:"—" }}</dd></div>
+        <div class="pd-fact"><dt>Current payout status</dt><dd>{{ resolution.payout.get_status_display }}</dd></div>
+      </dl>
+    </section>
 
-    <form method="post">
-        {% csrf_token %}
+    <div class="pd-split pd-split--wide">
 
-        {{ form.non_field_errors }}
+      <!-- ================= FORM ================= -->
+      <section class="pd-panel" aria-labelledby="finalize-title">
+        <div class="pd-panel__head">
+          <div><h3 id="finalize-title">Confirm final outcome</h3><p>Complete the details below. Your name and the time are saved to the audit trail.</p></div>
+        </div>
 
-        {{ form.as_p }}
+        <form method="post" novalidate onsubmit="return confirm('Record this final outcome for payout {{ resolution.payout.order_reference|escapejs }}?');">
+          {% csrf_token %}
+          {% if form.non_field_errors %}
+            <div class="pd-alert pd-alert--bad" role="alert" style="margin-bottom:16px;">
+              <i class="fa-solid fa-circle-xmark" aria-hidden="true"></i>
+              <div>{{ form.non_field_errors }}</div>
+            </div>
+          {% endif %}
 
-        <button type="submit" class="btn btn--primary">
-            Confirm manual finalization
-        </button>
+          <div class="pd-fields">
+            {% for field in form %}
+              <div class="pd-field-row">
+                <label for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %} *{% endif %}</label>
+                {{ field }}
+                {% if field.help_text %}<p class="pd-help">{{ field.help_text }}</p>{% endif %}
+                {% for error in field.errors %}<p class="pd-error" role="alert">{{ error }}</p>{% endfor %}
+              </div>
+            {% endfor %}
+          </div>
 
-        <a
-            href="{% url 'control_panel:seller_payouts' %}"
-            class="btn btn--outline"
-        >
-            Cancel
-        </a>
-    </form>
+          <div class="pd-alert pd-alert--warn" style="margin:18px 0;">
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <div>
+              <strong>This records an outcome. It does not send money</strong>
+              <span>Make sure you have checked the transaction with AzamPay yourself before you confirm.</span>
+            </div>
+          </div>
 
-</main>
+          <div class="pd-actions">
+            <button type="submit" class="pd-btn pd-btn--primary"><i class="fa-solid fa-flag-checkered" aria-hidden="true"></i> Confirm manual finalization</button>
+            <a class="pd-btn" href="{% url 'control_panel:seller_payouts' %}">Cancel</a>
+          </div>
+        </form>
+      </section>
+
+      <!-- ================= SAFETY ================= -->
+      <aside class="pd-panel" aria-labelledby="safety-title">
+        <div class="pd-panel__head"><div><h3 id="safety-title">Before you finalize</h3></div></div>
+        <p class="pd-note">Keep the AzamPay evidence for your records. The requester and the approver are shown on the left so the review can be traced.</p>
+        <div class="pd-alert pd-alert--bad" role="alert">
+          <i class="fa-solid fa-ban" aria-hidden="true"></i>
+          <div><strong>No new transfer from here</strong><span>Finalizing only records the result. Never retry a transfer that may have succeeded.</span></div>
+        </div>
+        <div class="pd-actions" style="margin-top:16px;">
+          <a class="pd-btn" href="{% url 'control_panel:seller_payouts' %}">Back to payout center</a>
+        </div>
+      </aside>
+    </div>
+
+  </main>
+</div>
+
+{% include 'partials/footer.html' %}
+<script src="{% static 'js/scripts.js' %}"></script>
 {% endblock %}

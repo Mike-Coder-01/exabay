@@ -4,100 +4,177 @@
 {% block title %}Investigate Seller Payout | Exxabay{% endblock %}
 {% block content %}
 {% include 'partials/header_bar.html' %}
+<link rel="stylesheet" href="{% static 'css/payouts-dashboard.css' %}">
+<style>
+/* Form-field styling, written to work for any Django widget (text, select, textarea, radio lists) */
+.pd .pd-fields input:not([type=checkbox]):not([type=radio]):not([type=hidden]),
+.pd .pd-fields select,
+.pd .pd-fields textarea {
+  display: block; width: 100%; min-height: 42px; padding: 9px 12px; margin: 0;
+  border: 1px solid #cfd8e6; border-radius: 8px; background: #fff;
+  font: inherit; color: #1f2937; box-shadow: none;
+}
+.pd .pd-fields textarea { min-height: 120px; resize: vertical; }
+.pd .pd-fields select { appearance: auto; cursor: pointer; }
+.pd .pd-fields input:focus, .pd .pd-fields select:focus, .pd .pd-fields textarea:focus {
+  outline: 3px solid rgba(15,163,151,.35); outline-offset: 1px; border-color: #0fa397;
+}
+.pd .pd-field-row > label { display: block; margin: 0 0 6px; font-weight: 700; font-size: .9rem; }
+.pd .pd-fields ul, .pd .pd-fields [role=radiogroup], .pd .pd-fields div[id^=id_] { list-style: none; margin: 0; padding: 0; }
+.pd .pd-fields ul { display: grid; gap: 8px; }
+.pd .pd-fields li { margin: 0; }
+.pd .pd-fields label:has(> input[type=radio]),
+.pd .pd-fields label:has(> input[type=checkbox]) {
+  display: flex; align-items: center; gap: 10px; margin: 0 0 8px;
+  padding: 10px 12px; border: 1px solid #cfd8e6; border-radius: 8px;
+  background: #fff; font-weight: 600; cursor: pointer;
+}
+.pd .pd-fields label:has(> input:checked) { border-color: #0fa397; background: #eaf6f5; }
+.pd .pd-fields input[type=radio], .pd .pd-fields input[type=checkbox] { accent-color: #0fa397; width: 18px; height: 18px; margin: 0; }
+</style>
 
-<main class="cart-page">
-  <section class="cart-hero" aria-labelledby="investigation-title">
-    <div>
-      <p class="cart-hero__eyebrow">Admin payouts / Manual investigation</p>
-      <h1 id="investigation-title" class="cart-hero__title">Investigate seller payout</h1>
-      <p class="cart-hero__copy">Record evidence about an uncertain AzamPay transfer. This page does not send funds, update payout status, or release reservations.</p>
-    </div>
-    <div class="cart-hero__trust">
-      <span class="trust-card__icon"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i></span>
-      <div><strong>Investigation record only</strong><span>Confirm transaction outcomes with AzamPay before taking further action.</span></div>
-    </div>
-  </section>
+<div class="pd">
 
-  <section class="cart-layout" aria-label="Payout investigation">
-    <div class="cart-items">
-      {% if messages %}
-        <div class="documents-list" role="status">
-          {% for message in messages %}<div class="document-item"><div class="document-item__name">{{ message }}</div></div>{% endfor %}
+  <!-- ================= SIDEBAR ================= -->
+  <nav class="pd-nav" aria-label="Control panel sections">
+    <p class="pd-nav__title">Control panel</p>
+    <a href="{% url 'control_panel:dashboard' %}"><i class="fa-solid fa-gauge" aria-hidden="true"></i> Overview</a>
+    <a href="{% url 'control_panel:seller_payouts' %}" class="is-active"><i class="fa-solid fa-money-bill-transfer" aria-hidden="true"></i> Seller payouts</a>
+    <div class="pd-nav__sep"></div>
+    <a href="{% url 'control_panel:seller_payouts' %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to payouts</a>
+  </nav>
+
+  <main class="pd-main">
+
+    <!-- ================= HEADER ================= -->
+    <header class="pd-head">
+      <div>
+        <h1>Investigate payout #{{ payout.id }}</h1>
+        <p>Record what you find out about an uncertain AzamPay transfer. Saving a note here never sends money or changes the payout.</p>
+      </div>
+      <a class="pd-btn" href="{% url 'control_panel:seller_payouts' %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Back to payouts</a>
+    </header>
+
+    {% for message in messages %}
+      <div class="pd-alert pd-alert--info" role="status">
+        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+        <div><strong>{{ message }}</strong></div>
+      </div>
+    {% endfor %}
+
+    <!-- ================= PAYOUT SUMMARY ================= -->
+    <section class="pd-panel" aria-labelledby="summary-title">
+      <div class="pd-panel__head">
+        <div>
+          <h3 id="summary-title">{{ payout.seller.business_name|default:payout.seller.user.username }}</h3>
+          <p>Exxabay reference {{ payout.order_reference }}</p>
+        </div>
+        {% if payout.status == "success" %}<span class="pd-pill pd-pill--ok">{{ payout.get_status_display }}</span>
+        {% elif payout.status == "failed" or payout.status == "reversed" or payout.status == "refunded" %}<span class="pd-pill pd-pill--bad">{{ payout.get_status_display }}</span>
+        {% else %}<span class="pd-pill pd-pill--warn">{{ payout.get_status_display }}</span>{% endif %}
+      </div>
+      <dl class="pd-facts" style="margin:0;">
+        <div class="pd-fact pd-fact--key"><dt>Seller amount</dt><dd>Tsh {{ payout.amount|floatformat:"0"|intcomma }}</dd></div>
+        <div class="pd-fact"><dt>Wallet</dt><dd>{{ payout.phone_number }}</dd></div>
+        <div class="pd-fact"><dt>Provider</dt><dd>{{ payout.channel_provider|default:"Not recorded" }}</dd></div>
+        <div class="pd-fact"><dt>AzamPay reference</dt><dd class="pd-ref">{{ payout.pg_reference_id|default:"Missing" }}</dd></div>
+      </dl>
+      {% if payout.failure_reason %}
+        <div class="pd-alert pd-alert--bad" style="margin-top:14px;">
+          <i class="fa-solid fa-circle-xmark" aria-hidden="true"></i>
+          <div><strong>Last recorded issue</strong><span>{{ payout.failure_reason }}</span></div>
         </div>
       {% endif %}
+    </section>
 
-      <article class="detail-panel">
-        <div class="cart-items__header">
-          <div>
-            <p class="section-heading__eyebrow">Transaction details</p>
-            <h2>{{ payout.seller.business_name|default:payout.seller.user.username }}</h2>
-            <p class="detail-panel__muted">Exxabay reference: {{ payout.order_reference }}</p>
-          </div>
-          {% if payout.status == 'success' %}
-            <span class="status-badge status-badge--verified">{{ payout.get_status_display }}</span>
-          {% elif payout.status == 'failed' or payout.status == 'reversed' or payout.status == 'refunded' %}
-            <span class="status-badge status-badge--unverified">{{ payout.get_status_display }}</span>
-          {% else %}
-            <span class="status-badge status-badge--pending">{{ payout.get_status_display }}</span>
-          {% endif %}
-        </div>
-        <div class="metrics-grid detail-panel__metrics">
-          <div class="metric"><span class="metric__label">Seller amount</span><strong>TSh {{ payout.amount|floatformat:2|intcomma }}</strong></div>
-          <div class="metric"><span class="metric__label">Wallet</span><strong>{{ payout.phone_number }}</strong></div>
-          <div class="metric"><span class="metric__label">Provider</span><strong>{{ payout.channel_provider|default:'Not recorded' }}</strong></div>
-          <div class="metric"><span class="metric__label">AzamPay reference</span><strong>{{ payout.pg_reference_id|default:'Missing' }}</strong></div>
-        </div>
-        {% if payout.failure_reason %}
-          <div class="mobile-money-note"><strong>Last recorded issue</strong><span>{{ payout.failure_reason }}</span></div>
-        {% endif %}
-      </article>
+    <div class="pd-split pd-split--wide">
 
-      <article class="detail-panel" aria-labelledby="record-investigation-title">
-        <div class="cart-items__header"><div><p class="section-heading__eyebrow">Evidence log</p><h2 id="record-investigation-title">Record an investigation</h2></div></div>
+      <!-- ================= FORM ================= -->
+      <section class="pd-panel" aria-labelledby="record-title">
+        <div class="pd-panel__head">
+          <div><h3 id="record-title">Record an investigation</h3><p>Write down the outcome, where the evidence came from, and what you found.</p></div>
+        </div>
+
         <form method="post" novalidate>
           {% csrf_token %}
-          {% if form.non_field_errors %}<div class="mobile-money-note" role="alert">{{ form.non_field_errors }}</div>{% endif %}
-          {% for field in form %}
-            <div style="margin-bottom: 1rem;">
-              <label for="{{ field.id_for_label }}" style="display:block;font-weight:600;margin-bottom:.4rem;">{{ field.label }}{% if field.field.required %} *{% endif %}</label>
-              {{ field }}
-              {% if field.help_text %}<p class="detail-panel__muted">{{ field.help_text }}</p>{% endif %}
-              {% for error in field.errors %}<p role="alert" style="color:#b91c1c;">{{ error }}</p>{% endfor %}
+          {% if form.non_field_errors %}
+            <div class="pd-alert pd-alert--bad" role="alert" style="margin-bottom:16px;">
+              <i class="fa-solid fa-circle-xmark" aria-hidden="true"></i>
+              <div>{{ form.non_field_errors }}</div>
             </div>
-          {% endfor %}
-          <div class="mobile-money-note">
-            <strong>Recording findings does not resolve the payout</strong>
-            <span>Even a “Confirmed failed” investigation does not authorize a new transfer. A separate verified resolution process is required.</span>
+          {% endif %}
+
+          <div class="pd-fields">
+            {% for field in form %}
+              <div class="pd-field-row">
+                <label for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %} *{% endif %}</label>
+                {{ field }}
+                {% if field.help_text %}<p class="pd-help">{{ field.help_text }}</p>{% endif %}
+                {% for error in field.errors %}<p class="pd-error" role="alert">{{ error }}</p>{% endfor %}
+              </div>
+            {% endfor %}
           </div>
-          <div class="product-detail__actions" style="margin-top:1rem;">
-            <button type="submit" class="btn btn--primary"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Save investigation</button>
-            <a class="btn btn--outline" href="{% url 'control_panel:seller_payouts' %}">Back to payouts</a>
+
+          <div class="pd-alert pd-alert--warn" style="margin:18px 0;">
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <div>
+              <strong>Saving a note does not resolve the payout</strong>
+              <span>Even "Confirmed failed" does not allow a new transfer. That needs the separate, verified resolution process.</span>
+            </div>
+          </div>
+
+          <div class="pd-actions">
+            <button type="submit" class="pd-btn pd-btn--primary"><i class="fa-solid fa-floppy-disk" aria-hidden="true"></i> Save investigation</button>
+            <a class="pd-btn" href="{% url 'control_panel:seller_payouts' %}">Cancel</a>
           </div>
         </form>
-      </article>
-
-      <section class="vendor-group" aria-labelledby="investigation-history-title">
-        <div class="cart-items__header"><div><p class="section-heading__eyebrow">Audit history</p><h2 id="investigation-history-title">Previous investigations</h2></div></div>
-        {% for investigation in investigations %}
-          <article class="detail-panel">
-            <div class="cart-items__header"><div><h3>{{ investigation.get_outcome_display }}</h3><p class="detail-panel__muted">{{ investigation.created_at|date:'M d, Y H:i' }} · {{ investigation.investigated_by.get_username }}</p></div></div>
-            <p><strong>Reason:</strong> {{ investigation.reason|linebreaksbr }}</p>
-            <p><strong>Provider reference:</strong> {{ investigation.provider_reference|default:'Not provided' }}</p>
-            <p><strong>Findings:</strong> {{ investigation.findings|default:'No findings recorded'|linebreaksbr }}</p>
-          </article>
-        {% empty %}
-          <div class="detail-panel"><p class="detail-panel__muted">No investigations recorded for this payout yet.</p></div>
-        {% endfor %}
       </section>
+
+      <!-- ================= SAFETY ================= -->
+      <aside class="pd-panel" aria-labelledby="safety-title">
+        <div class="pd-panel__head"><div><h3 id="safety-title">Before you confirm an outcome</h3></div></div>
+        <p class="pd-note">Check the transaction with AzamPay using the Exxabay reference and any provider reference you have. In Findings, say where the evidence came from.</p>
+        <div class="pd-alert pd-alert--bad" role="alert">
+          <i class="fa-solid fa-ban" aria-hidden="true"></i>
+          <div><strong>Never retry an unknown transfer</strong><span>Do not create a new payment while the first one may have succeeded. That could pay the seller twice.</span></div>
+        </div>
+        <div class="pd-actions" style="margin-top:16px;">
+          <a class="pd-btn" href="{% url 'control_panel:seller_payouts' %}">Back to payout center</a>
+        </div>
+      </aside>
     </div>
-    <aside class="cart-summary">
-      <p class="section-heading__eyebrow">Safety rules</p><h2>Before confirming an outcome</h2>
-      <p>Check the transaction with AzamPay using the Exxabay reference and any available provider reference. Record the source of the evidence in Findings.</p>
-      <div class="mobile-money-note"><strong>Never retry an unknown transfer</strong><span>Do not create a new disbursement while the previous attempt may have succeeded.</span></div>
-      <a class="btn btn--outline cart-summary__checkout" href="{% url 'control_panel:seller_payouts' %}">Back to payout center</a>
-    </aside>
-  </section>
-</main>
+
+    <!-- ================= HISTORY ================= -->
+    <section aria-labelledby="history-title">
+      <div class="pd-section-title">
+        <h2 id="history-title">Previous investigations</h2>
+        <span>Audit history for this payout</span>
+      </div>
+
+      {% for investigation in investigations %}
+        <article class="pd-panel" style="margin-bottom:12px;">
+          <div class="pd-panel__head">
+            <div>
+              <h3>{{ investigation.get_outcome_display }}</h3>
+              <p>{{ investigation.created_at|date:"M d, Y H:i" }}, by {{ investigation.investigated_by.get_username }}</p>
+            </div>
+            <span class="pd-pill pd-pill--info">{{ investigation.get_outcome_display }}</span>
+          </div>
+          <p class="pd-text"><b>Reason</b>{{ investigation.reason|linebreaksbr }}</p>
+          <p class="pd-text"><b>Provider reference</b><span class="pd-ref">{{ investigation.provider_reference|default:"Not provided" }}</span></p>
+          <p class="pd-text"><b>Findings</b>{{ investigation.findings|default:"No findings recorded"|linebreaksbr }}</p>
+        </article>
+      {% empty %}
+        <div class="pd-panel pd-empty">
+          <h3>No investigations yet</h3>
+          <p>Notes you save for this payout will be listed here.</p>
+        </div>
+      {% endfor %}
+    </section>
+
+  </main>
+</div>
+
 {% include 'partials/footer.html' %}
 <script src="{% static 'js/scripts.js' %}"></script>
 {% endblock %}

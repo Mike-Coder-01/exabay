@@ -5,566 +5,543 @@
 {% block content %}
 
   {% include 'partials/header_bar.html' %}
+  <link rel="stylesheet" href="{% static 'css/payouts-dashboard.css' %}">
 
-  <main class="cart-page">
-    <section class="cart-hero" aria-labelledby="payout-title">
-      <div>
-        <p class="cart-hero__eyebrow">Admin payouts</p>
-        <h1 id="payout-title" class="cart-hero__title">Seller payout center</h1>
-        <p class="cart-hero__copy">
-          Review eligible seller earnings, confirm mobile money payouts, and reconcile existing AzamPay transactions safely.
-        </p>
-      </div>
+  <div class="pd">
 
-      <div class="cart-hero__trust">
-        <span class="trust-card__icon">
-          <i class="fa-solid fa-money-bill-transfer" aria-hidden="true"></i>
-        </span>
+    <!-- ================= SIDEBAR ================= -->
+    <nav class="pd-nav" aria-label="Payout sections">
+      <p class="pd-nav__title">Payouts</p>
+      <a href="#overview" class="is-active"><i class="fa-solid fa-chart-simple" aria-hidden="true"></i> Overview</a>
+      <a href="#ready"><i class="fa-solid fa-wallet" aria-hidden="true"></i> Ready to pay</a>
+      <a href="#records"><i class="fa-solid fa-list-check" aria-hidden="true"></i> Payout records</a>
+      <a href="#safety"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i> Safety rules</a>
+      <div class="pd-nav__sep"></div>
+      <a href="{% url 'control_panel:dashboard' %}"><i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Control panel</a>
+    </nav>
+
+    <main class="pd-main">
+
+      <!-- ================= HEADER ================= -->
+      <header class="pd-head" id="overview">
         <div>
-          <strong>Superuser payout control</strong>
-          <span>Every preview and confirmed payout is recorded for audit history.</span>
+          <h1>Seller payouts</h1>
+          <p>Pay verified sellers by mobile money. A payout counts as paid only after AzamPay confirms it.</p>
         </div>
-      </div>
-    </section>
+        <span class="pd-pill pd-pill--info">Admin only</span>
+      </header>
 
-    <section class="cart-layout" aria-label="Seller payout dashboard">
-      <div class="cart-items">
-        <div class="cart-items__header">
-          <div>
-            <p class="section-heading__eyebrow">Payable sellers</p>
-            <h2>Completed order earnings</h2>
+      {% for message in messages %}
+        <div class="pd-alert pd-alert--info" role="status">
+          <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+          <div><strong>{{ message }}</strong></div>
+        </div>
+      {% endfor %}
+
+      <!-- ================= KPI CARDS ================= -->
+      <section class="pd-kpis" aria-label="Payout totals">
+        <div class="pd-kpi pd-kpi--ok">
+          <div class="pd-kpi__label">Paid and verified</div>
+          <div class="pd-kpi__value"><small>Tsh</small>{{ payout_summary.success_amount|floatformat:"0"|intcomma }}</div>
+          <div class="pd-kpi__hint">Confirmed by AzamPay</div>
+        </div>
+        <div class="pd-kpi pd-kpi--warn">
+          <div class="pd-kpi__label">In progress</div>
+          <div class="pd-kpi__value"><small>Tsh</small>{{ payout_summary.processing_amount|floatformat:"0"|intcomma }}</div>
+          <div class="pd-kpi__hint">Not yet confirmed. Do not resend.</div>
+        </div>
+        <div class="pd-kpi pd-kpi--teal">
+          <div class="pd-kpi__label">Ready to pay</div>
+          <div class="pd-kpi__value"><small>Tsh</small>{{ total_payable|floatformat:"0"|intcomma }}</div>
+          <div class="pd-kpi__hint">Eligible orders: {{ eligible_statuses|title }}</div>
+        </div>
+        <div class="pd-kpi pd-kpi--navy">
+          <div class="pd-kpi__label">AzamPay balance</div>
+          <div class="pd-kpi__value">
+            {% if gateway_balance %}<small>Tsh</small>{{ gateway_balance.balance|floatformat:"0"|intcomma }}{% else %}Unavailable{% endif %}
           </div>
-          <span class="cart-items__count">Eligible status: {{ eligible_statuses|title }}</span>
+          <div class="pd-kpi__hint">{{ payout_summary.total_payouts }} payout{{ payout_summary.total_payouts|pluralize }} recorded</div>
+        </div>
+      </section>
+
+      <!-- ================= CONFIRM PREVIEW ================= -->
+      {% if preview_payout %}
+        <section class="pd-panel pd-panel--confirm" id="confirm" aria-labelledby="preview-title">
+          <div class="pd-panel__head">
+            <div>
+              <h3 id="preview-title">Review before sending</h3>
+              <p>
+                {{ preview_payout.seller.business_name|default:preview_payout.seller.user.username }}, order reference {{ preview_payout.order_reference }}.
+                No money has moved yet.
+              </p>
+            </div>
+            <span class="pd-pill pd-pill--warn">Preview only</span>
+          </div>
+
+          <dl class="pd-facts">
+            <div class="pd-fact pd-fact--key"><dt>Seller receives</dt><dd>Tsh {{ preview_payout.amount|floatformat:"0"|intcomma }}</dd></div>
+            <div class="pd-fact"><dt>Send to</dt><dd>{{ preview_payout.phone_number }}</dd></div>
+            <div class="pd-fact"><dt>Buyer paid</dt><dd>Tsh {{ preview_payout.gross_amount|floatformat:"0"|intcomma }}</dd></div>
+            <div class="pd-fact"><dt>Buyer-funded commission</dt><dd>Tsh {{ preview_payout.commission_amount|floatformat:"0"|intcomma }}</dd></div>
+            <div class="pd-fact"><dt>AzamPay fee</dt><dd>Paid by Exxabay</dd></div>
+          </dl>
+
+          <div class="pd-alert pd-alert--warn" role="alert" style="margin-bottom:16px;">
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <div>
+              <strong>This sends real money</strong>
+              <span>We check the recipient with AzamPay first. The payout shows as paid only after AzamPay confirms the transfer.</span>
+            </div>
+          </div>
+
+          <div class="pd-actions">
+            <form method="post" action="{% url 'control_panel:confirm_seller_payout' preview_payout.id %}">
+              {% csrf_token %}
+              <button class="pd-btn pd-btn--primary" type="submit"><i class="fa-solid fa-paper-plane" aria-hidden="true"></i> Send payout</button>
+            </form>
+            <a class="pd-btn" href="{% url 'control_panel:seller_payouts' %}">Cancel</a>
+          </div>
+        </section>
+      {% endif %}
+
+      <!-- ================= READY TO PAY ================= -->
+      <section id="ready" aria-labelledby="ready-title">
+        <div class="pd-section-title">
+          <h2 id="ready-title">Ready to pay</h2>
+          <span>Verified sellers with completed, unpaid orders</span>
         </div>
 
-        {% if messages %}
-          <div class="documents-list">
-            {% for message in messages %}
-              <div class="document-item">
-                <div>
-                  <div class="document-item__name">{{ message }}</div>
-                  <div class="document-item__status">Payout notification</div>
-                </div>
-              </div>
+        {% if seller_rows %}
+          <div class="pd-sellers">
+            {% for row in seller_rows %}
+              {% with seller=row.seller summary=row.summary %}
+                <article class="pd-seller">
+                  <div class="pd-seller__top">
+                    <div>
+                      <h3 class="pd-seller__name">{{ seller.business_name|default:seller.user.username }}</h3>
+                      <p class="pd-seller__sub">
+                        {{ row.account_name }}<br>
+                        {% if row.settings %}{{ row.settings.get_mobile_money_provider_display }}, {% endif %}{{ row.phone_number|default:"No payout phone" }}
+                      </p>
+                    </div>
+                    <div class="pd-seller__amount"><small>Seller payout</small>Tsh {{ summary.amount|floatformat:"0"|intcomma }}</div>
+                  </div>
+                  <div class="pd-seller__stats">
+                    <span><b>{{ summary.order_count }}</b> orders</span>
+                    <span><b>{{ summary.item_count }}</b> items</span>
+                    <span><b>{{ summary.unit_count }}</b> units</span>
+                  </div>
+                  <div class="pd-actions">
+                    {% if row.can_preview %}
+                      <form method="post" action="{% url 'control_panel:preview_seller_payout' seller.id %}">
+                        {% csrf_token %}
+                        <button class="pd-btn pd-btn--primary" type="submit"><i class="fa-solid fa-eye" aria-hidden="true"></i> Preview payout</button>
+                      </form>
+                    {% else %}
+                      <button class="pd-btn" type="button" disabled><i class="fa-solid fa-lock" aria-hidden="true"></i> Preview payout</button>
+                    {% endif %}
+                    {% if seller.user.email %}
+                      <a class="pd-btn" href="mailto:{{ seller.user.email }}" aria-label="Email {{ seller.business_name|default:seller.user.username }}"><i class="fa-solid fa-envelope" aria-hidden="true"></i></a>
+                    {% endif %}
+                  </div>
+                  {% if not row.can_preview %}
+                    <div class="pd-seller__why">Can't pay yet. Add a payout phone number in seller settings.</div>
+                  {% endif %}
+                </article>
+              {% endwith %}
             {% endfor %}
           </div>
+        {% else %}
+          <div class="pd-panel pd-empty">
+            <h3>Nothing to pay right now</h3>
+            <p>Verified sellers with completed, unpaid orders will show up here.</p>
+          </div>
         {% endif %}
-
-        {% if preview_payout %}
-          <article class="detail-panel" aria-labelledby="preview-title">
-            <div class="cart-items__header">
-              <div>
-                <p class="section-heading__eyebrow">Provider preview</p>
-                <h2 id="preview-title">Confirm payout before sending funds</h2>
-                <p class="detail-panel__muted">
-                  Reference {{ preview_payout.order_reference }} for {{ preview_payout.seller.business_name|default:preview_payout.seller.user.username }}.
-                </p>
-              </div>
-              <span class="status-badge status-badge--pending">Previewed</span>
-            </div>
-
-            <div class="metrics-grid detail-panel__metrics">
-              <div class="metric">
-                <span class="metric__label">Gross sales</span>
-                <strong>Tsh {{ preview_payout.gross_amount|floatformat:"0"|intcomma }}</strong>
-              </div>
-              <div class="metric">
-                <span class="metric__label">Exxabay commission</span>
-                <strong>Tsh {{ preview_payout.commission_amount|floatformat:"0"|intcomma }}</strong>
-              </div>
-              <div class="metric">
-                <span class="metric__label">Seller amount</span>
-                <strong>Tsh {{ preview_payout.amount|floatformat:"0"|intcomma }}</strong>
-              </div>
-              <div class="metric">
-                <span class="metric__label">Gateway fee</span>
-                <strong>Not confirmed</strong>
-              </div>
-              <div class="metric">
-                <span class="metric__label">Total gateway deduction</span>
-                <strong>Not available before transfer</strong>
-              </div>
-              <div class="metric">
-                <span class="metric__label">Receiver</span>
-                <strong>{{ preview_payout.phone_number }}</strong>
-              </div>
-            </div>
-
-            <div class="mobile-money-note">
-              <strong>Final confirmation required</strong>
-              <span>
-                Confirming will verify the recipient through AzamPay
-                and initiate the real mobile money payout if verification succeeds.
-              </span>
-            </div>
-
-            <div class="product-detail__actions">
-              <form method="post" action="{% url 'control_panel:confirm_seller_payout' preview_payout.id %}">
-                {% csrf_token %}
-                <button class="btn btn--primary" type="submit">
-                  <i class="fa-solid fa-paper-plane" aria-hidden="true"></i>
-                  <span>Confirm and send payout</span>
-                </button>
-              </form>
-
-              <a class="btn btn--outline" href="{% url 'control_panel:seller_payouts' %}">
-                <i class="fa-solid fa-xmark" aria-hidden="true"></i>
-                <span>Cancel preview</span>
-              </a>
-            </div>
-          </article>
-        {% endif %}
-
-        <section class="vendor-group" aria-label="Seller payout rows">
-          {% for row in seller_rows %}
-            {% with seller=row.seller summary=row.summary %}
-              <article class="detail-panel">
-                <div class="cart-items__header">
-                  <div>
-                    <p class="section-heading__eyebrow">Verified seller</p>
-                    <h2>{{ seller.business_name|default:seller.user.username }}</h2>
-                    <p class="detail-panel__muted">
-                      Account: {{ row.account_name }} - Wallet: {{ row.phone_number|default:"Missing payout phone" }}
-                    </p>
-                  </div>
-                  {% if row.can_preview %}
-                    <span class="status-badge status-badge--verified">Ready for payout</span>
-                  {% else %}
-                    <span class="status-badge status-badge--pending">Not payable</span>
-                  {% endif %}
-                </div>
-
-                <div class="metrics-grid detail-panel__metrics">
-                  <div class="metric">
-                    <span class="metric__label">Gross sales</span>
-                    <strong>Tsh {{ summary.gross_amount|floatformat:"0"|intcomma }}</strong>
-                  </div>
-                  <div class="metric">
-                    <span class="metric__label">Exxabay commission</span>
-                    <strong>Tsh {{ summary.commission_amount|floatformat:"0"|intcomma }}</strong>
-                  </div>
-                  <div class="metric">
-                    <span class="metric__label">Seller payout</span>
-                    <strong>Tsh {{ summary.amount|floatformat:"0"|intcomma }}</strong>
-                  </div>
-                  <div class="metric">
-                    <span class="metric__label">Completed orders</span>
-                    <strong>{{ summary.order_count }}</strong>
-                  </div>
-                  <div class="metric">
-                    <span class="metric__label">Order items</span>
-                    <strong>{{ summary.item_count }}</strong>
-                  </div>
-                  <div class="metric">
-                    <span class="metric__label">Units sold</span>
-                    <strong>{{ summary.unit_count }}</strong>
-                  </div>
-                </div>
-
-                <section class="onboarding-section">
-                  <div class="onboarding-section__header">
-                    <h3>Payout destination</h3>
-                    <span class="badge">Mobile money</span>
-                  </div>
-                  <div class="documents-list">
-                    <div class="document-item">
-                      <div>
-                        <div class="document-item__name">{{ row.account_name }}</div>
-                        <div class="document-item__status">
-                          {% if row.settings %}
-                            {{ row.settings.get_mobile_money_provider_display }} - {{ row.phone_number|default:"No payout phone" }}
-                          {% else %}
-                            Seller settings missing - {{ row.phone_number|default:"No payout phone" }}
-                          {% endif %}
-                        </div>
-                      </div>
-                      {% if seller.user.email %}
-                        <a class="btn btn--outline" href="mailto:{{ seller.user.email }}">
-                          <i class="fa-solid fa-envelope" style="margin-right: 5px;"  aria-hidden="true"></i>
-                          <span>Email seller</span>
-                        </a>
-                      {% endif %}
-                    </div>
-                  </div>
-                </section>
-
-                <div class="product-detail__actions">
-                  {% if row.can_preview %}
-                    <form method="post" action="{% url 'control_panel:preview_seller_payout' seller.id %}">
-                      {% csrf_token %}
-                      <button class="btn btn--primary" type="submit">
-                        <i class="fa-solid fa-eye" style="margin-right: 5px;" aria-hidden="true"></i>
-                        <span>Preview payout</span>
-                      </button>
-                    </form>
-                  {% else %}
-                    <button class="btn btn--primary" type="button" disabled>
-                      <i class="fa-solid fa-lock" style="margin-right: 5px;" aria-hidden="true"></i>
-                      <span>Preview payout</span>
-                    </button>
-                  {% endif %}
-                </div>
-              </article>
-            {% endwith %}
-          {% empty %}
-            <section class="cart-empty" aria-labelledby="no-payable-sellers-title">
-              <div class="cart-empty__icon">0</div>
-              <h2 id="no-payable-sellers-title">No payable sellers yet</h2>
-              <p>Verified sellers with completed unpaid orders will appear here.</p>
-            </section>
-          {% endfor %}
-        </section>
 
         {% if seller_rows.has_other_pages %}
-          <div class="product-detail__actions" aria-label="Seller payout pagination">
-            {% if seller_rows.has_previous %}
-              <a class="btn btn--outline" href="?seller_page={{ seller_rows.previous_page_number }}&payout_page={{ payouts.number }}">Previous sellers</a>
-            {% endif %}
-            <span class="badge">Seller page {{ seller_rows.number }} of {{ seller_rows.paginator.num_pages }}</span>
-            {% if seller_rows.has_next %}
-              <a class="btn btn--outline" href="?seller_page={{ seller_rows.next_page_number }}&payout_page={{ payouts.number }}">Next sellers</a>
-            {% endif %}
+          <div class="pd-pager">
+            {% if seller_rows.has_previous %}<a class="pd-btn pd-btn--sm" href="?seller_page={{ seller_rows.previous_page_number }}&payout_page={{ payouts.number }}#ready">Previous</a>{% endif %}
+            <span>Page {{ seller_rows.number }} of {{ seller_rows.paginator.num_pages }}</span>
+            {% if seller_rows.has_next %}<a class="pd-btn pd-btn--sm" href="?seller_page={{ seller_rows.next_page_number }}&payout_page={{ payouts.number }}#ready">Next</a>{% endif %}
           </div>
         {% endif %}
+      </section>
 
-        {% if pending_resolutions %}
-          <section class="vendor-group" aria-label="Pending payout resolutions">
-            <div class="cart-items__header">
-              <div>
-                <p class="section-heading__eyebrow">Manual payout resolution</p>
-                <h2>Awaiting administrator review</h2>
-              </div>
-              <span class="cart-items__count">{{ pending_resolutions|length }} pending</span>
-            </div>
-
+      <!-- ================= MANUAL RESOLUTIONS ================= -->
+      {% if pending_resolutions %}
+        <section aria-labelledby="resolutions-title">
+          <div class="pd-section-title">
+            <h2 id="resolutions-title">Waiting for your review</h2>
+            <span>{{ pending_resolutions|length }} pending</span>
+          </div>
+          <div class="pd-sellers">
             {% for resolution in pending_resolutions %}
-              <article class="detail-panel">
-                <div class="cart-items__header">
+              <article class="pd-seller">
+                <div class="pd-seller__top">
                   <div>
-                    <p class="section-heading__eyebrow">Reference {{ resolution.payout.order_reference }}</p>
-                    <h3>{{ resolution.payout.seller.business_name|default:resolution.payout.seller.user.username }}</h3>
-                    <p class="detail-panel__muted">Requested by {{ resolution.requested_by.username }} on {{ resolution.created_at|date:"M d, Y H:i" }}</p>
+                    <h3 class="pd-seller__name">{{ resolution.payout.seller.business_name|default:resolution.payout.seller.user.username }}</h3>
+                    <p class="pd-seller__sub">Ref {{ resolution.payout.order_reference }}<br>Requested by {{ resolution.requested_by.username }}, {{ resolution.created_at|date:"M d, H:i" }}</p>
                   </div>
-                  <span class="status-badge status-badge--pending">Awaiting review</span>
+                  <span class="pd-pill pd-pill--warn">Needs review</span>
                 </div>
-                <div class="metrics-grid detail-panel__metrics">
-                  <div class="metric">
-                    <span class="metric__label">Seller amount</span>
-                    <strong>Tsh {{ resolution.payout.amount|floatformat:"2"|intcomma }}</strong>
-                  </div>
-                  <div class="metric">
-                    <span class="metric__label">Proposed outcome</span>
-                    <strong>{{ resolution.get_proposed_outcome_display }}</strong>
-                  </div>
-                  <div class="metric">
-                    <span class="metric__label">Provider evidence reference</span>
-                    <strong>{{ resolution.provider_reference }}</strong>
-                  </div>
-                </div>
-                <div class="product-detail__actions">
-                  <a class="btn btn--outline" href="{% url 'control_panel:review_payout_resolution' resolution.pk %}">
-                    <i class="fa-solid fa-clipboard-check" style="margin-right: 5px;" aria-hidden="true"></i>
-                    <span>Review resolution</span>
-                  </a>
-                </div>
+                <dl class="pd-facts" style="margin:0;">
+                  <div class="pd-fact"><dt>Amount</dt><dd>Tsh {{ resolution.payout.amount|floatformat:"0"|intcomma }}</dd></div>
+                  <div class="pd-fact"><dt>Proposed outcome</dt><dd>{{ resolution.get_proposed_outcome_display }}</dd></div>
+                  <div class="pd-fact"><dt>Evidence reference</dt><dd>{{ resolution.provider_reference }}</dd></div>
+                </dl>
+                <a class="pd-btn" href="{% url 'control_panel:review_payout_resolution' resolution.pk %}"><i class="fa-solid fa-clipboard-check" aria-hidden="true"></i> Review resolution</a>
               </article>
             {% endfor %}
-          </section>
-        {% endif %}
-
-        <div class="cart-items__header">
-          <div>
-            <p class="section-heading__eyebrow">Payout history</p>
-            <h2>Recent payout records</h2>
           </div>
-          <span class="cart-items__count">{{ payout_summary.total_payouts }} payout{{ payout_summary.total_payouts|pluralize }}</span>
+        </section>
+      {% endif %}
+
+      <!-- ================= PAYOUT RECORDS ================= -->
+      <section id="records" aria-labelledby="records-title">
+        <div class="pd-section-title">
+          <h2 id="records-title">Payout records</h2>
+          <span>{{ payout_summary.total_payouts }} total</span>
         </div>
 
-        <section class="vendor-group" aria-label="Payout history">
-          {% for payout in payouts %}
-            <article class="detail-panel">
-              <div class="cart-items__header">
-                <div>
-                  <p class="section-heading__eyebrow">Reference {{ payout.order_reference }}</p>
-                  <h2>{{ payout.seller.business_name|default:payout.seller.user.username }}</h2>
-                  <p class="detail-panel__muted">
-                    Created {{ payout.created_at|date:"M d, Y H:i" }} by {{ payout.created_by.username|default:"System" }}
-                  </p>
-                </div>
-                {% if payout.status == "success" %}
-                  <span class="status-badge status-badge--verified">Success</span>
-                {% elif payout.status == "failed" or payout.status == "reversed" or payout.status == "refunded" %}
-                  <span class="status-badge status-badge--unverified">{{ payout.get_status_display }}</span>
-                {% else %}
-                  <span class="status-badge status-badge--pending">{{ payout.get_status_display }}</span>
-                {% endif %}
-              </div>
+        <div class="pd-toolbar">
+          <div class="pd-chips" role="group" aria-label="Filter payouts">
+            <button type="button" class="pd-chip is-active" data-filter="all">All<b data-count="all"></b></button>
+            <button type="button" class="pd-chip" data-filter="attention">Needs attention<b data-count="attention"></b></button>
+            <button type="button" class="pd-chip" data-filter="verified">Paid<b data-count="verified"></b></button>
+            <button type="button" class="pd-chip" data-filter="failed">Failed<b data-count="failed"></b></button>
+          </div>
+          <input class="pd-input" id="pd-search" type="search" placeholder="Search seller, reference or ID" aria-label="Search payouts on this page">
+        </div>
 
-              <div class="metrics-grid detail-panel__metrics">
-                <div class="metric">
-                  <span class="metric__label">Gross sales</span>
-                  <strong>Tsh {{ payout.gross_amount|floatformat:"0"|intcomma }}</strong>
-                </div>
-                <div class="metric">
-                  <span class="metric__label">Commission</span>
-                  <strong>Tsh {{ payout.commission_amount|floatformat:"0"|intcomma }}</strong>
-                </div>
-                <div class="metric">
-                  <span class="metric__label">Amount</span>
-                  <strong>Tsh {{ payout.amount|floatformat:"0"|intcomma }}</strong>
-                </div>
-                <div class="metric">
-                  <span class="metric__label">Fee</span>
-                  <strong>Tsh {{ payout.clickpesa_fee|floatformat:"0"|intcomma }}</strong>
-                </div>
-                <div class="metric">
-                  <span class="metric__label">Wallet</span>
-                  <strong>{{ payout.phone_number }}</strong>
-                </div>
-                <div class="metric">
-                  <span class="metric__label">Items</span>
-                  <strong>{{ payout.order_items.count }}</strong>
-                </div>
-              </div>
+        <div class="pd-tablewrap">
+          <table class="pd-table">
+            <thead>
+              <tr>
+                <th>Payout</th><th>Seller</th><th class="num">Amount</th>
+                <th>Payout status</th><th>AzamPay says</th><th>Updated</th><th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for payout in payouts %}
+                {% with s=payout.status latest=payout.transfer_attempts.first %}
 
-              <div class="mobile-money-note">
-                <strong>AzamPay transaction reference</strong>
-                <span>
-                  {% if payout.pg_reference_id %}
-                    {{ payout.pg_reference_id }}
-                  {% else %}
-                    Not yet available
-                  {% endif %}
-                </span>
-              </div>
+                <tr class="pd-row"
+                    data-groups="{% if s == 'success' %}verified{% elif s == 'failed' %}attention failed{% elif s == 'reversed' or s == 'refunded' %}failed{% elif s == 'previewed' %}{% else %}attention{% endif %}"
+                    data-search="#{{ payout.id }} {{ payout.order_reference }} {{ payout.seller.business_name }} {{ payout.seller.user.username }} {{ payout.pg_reference_id }}">
+                  <td data-label="Payout">
+                    <div><div class="pd-cell-main">#{{ payout.id }}</div><div class="pd-cell-sub">{{ payout.order_reference }}</div></div>
+                  </td>
+                  <td data-label="Seller">
+                    <div><div class="pd-cell-main">{{ payout.seller.business_name|default:payout.seller.user.username }}</div>
+                    <div class="pd-cell-sub">Wallet ending {{ payout.phone_number|slice:"-4:" }}</div></div>
+                  </td>
+                  <td data-label="Amount" class="num">Tsh {{ payout.amount|floatformat:"0"|intcomma }}</td>
+                  <td data-label="Payout status">
+                    {% if s == "success" %}<span class="pd-pill pd-pill--ok">Paid</span>
+                    {% elif s == "failed" or s == "reversed" or s == "refunded" %}<span class="pd-pill pd-pill--bad">{{ payout.get_status_display }}</span>
+                    {% elif s == "previewed" %}<span class="pd-pill pd-pill--muted">Previewed</span>
+                    {% else %}<span class="pd-pill pd-pill--warn">{{ payout.get_status_display }}</span>{% endif %}
+                  </td>
+                  <td data-label="AzamPay says">
+                    {% if latest.gateway_status == "success" %}<span class="pd-pill pd-pill--ok">{{ latest.get_gateway_status_display }}</span>
+                    {% elif latest.gateway_status == "failed" %}<span class="pd-pill pd-pill--bad">{{ latest.get_gateway_status_display }}</span>
+                    {% elif latest %}<span class="pd-pill pd-pill--warn">{% if latest.gateway_status %}{{ latest.get_gateway_status_display }}{% else %}Not verified{% endif %}</span>
+                    {% else %}<span class="pd-pill pd-pill--muted">Not sent</span>{% endif %}
+                  </td>
+                  <td data-label="Updated">{{ payout.updated_at|default:payout.created_at|date:"M d, H:i" }}</td>
+                  <td>
+                    <button type="button" class="pd-btn pd-btn--sm" data-toggle="drawer-{{ payout.id }}" aria-expanded="false" aria-controls="drawer-{{ payout.id }}">
+                      Details <i class="fa-solid fa-chevron-down" aria-hidden="true"></i>
+                    </button>
+                  </td>
+                </tr>
 
-              {% if payout.status == "pending" or payout.status == "processing" %}
-                {% if not payout.pg_reference_id %}
-                  <div class="mobile-money-note" role="status">
-                    <strong>Manual reconciliation required</strong>
-                    <span>
-                      The AzamPay gateway reference is missing. Do not initiate another transfer.
-                      Investigate this payout using its Exxabay reference {{ payout.order_reference }}.
-                    </span>
-                  </div>
-                {% endif %}
-              {% endif %}
+                <!-- ---------- Details drawer ---------- -->
+                <tr class="pd-drawer" id="drawer-{{ payout.id }}" hidden>
+                  <td colspan="7">
+                    <div class="pd-drawer__inner">
 
-              {% if payout.failure_reason %}
-                <div class="mobile-money-note">
-                  <strong>Failure reason</strong>
-                  <span>{{ payout.failure_reason }}</span>
-                </div>
-              {% endif %}
+                      <ol class="pd-steps" aria-label="Payout progress">
+                        <li class="pd-step {% if s == 'previewed' %}is-current{% else %}is-done{% endif %}">Prepared</li>
+                        <li class="pd-step {% if s == 'previewed' %}{% elif s == 'pending' or s == 'authorized' %}is-current{% else %}is-done{% endif %}">Submitted</li>
+                        <li class="pd-step {% if s == 'processing' %}is-current{% elif s == 'success' %}is-done{% elif s == 'failed' or s == 'reversed' or s == 'refunded' %}is-fail{% endif %}">Processing</li>
+                        <li class="pd-step {% if s == 'success' %}is-done{% endif %}">Verified paid</li>
+                      </ol>
 
-              {% if payout.status == "failed" %}
-                <section class="mobile-money-note">
-                  <strong>Transfer attempt history</strong>
-
-                  {% for attempt in payout.transfer_attempts.all %}
-                    <div style="margin-top: 12px;">
-                      <p>
-                        <strong>Attempt #{{ attempt.id }}</strong>
-                        — {{ attempt.get_status_display }}
-                        {% if attempt.is_resend %}(Resend){% endif %}
-                      </p>
-
-                      <p>External reference: {{ attempt.external_reference_id|default:"—" }}</p>
-                      <p>Gateway status: {{ attempt.get_gateway_status_display|default:"Not verified" }}</p>
-                      <p>Provider reference: {{ attempt.pg_reference_id|default:"—" }}</p>
-
-                      {% if attempt.error_message %}
-                        <p>Attempt error: {{ attempt.error_message }}</p>
+                      {% if payout.verified_success_count > 1 %}
+                        <div class="pd-alert pd-alert--bad" role="alert">
+                          <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i>
+                          <div><strong>Possible duplicate transfer</strong><span>More than one attempt on this payout is confirmed successful. Do not send anything else. Investigate now.</span></div>
+                        </div>
                       {% endif %}
 
-                      {% if attempt.is_resend %}
-                        <p>Reason: {{ attempt.authorization_reason|default:"—" }}</p>
-                        <p>Requested by: {{ attempt.resend_requested_by|default:"—" }}</p>
+                      {% if s == "pending" or s == "processing" %}{% if not payout.pg_reference_id %}
+                        <div class="pd-alert pd-alert--warn" role="status">
+                          <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                          <div><strong>AzamPay reference is missing</strong><span>Do not send again. Investigate using Exxabay reference {{ payout.order_reference }}.</span></div>
+                        </div>
+                      {% endif %}{% endif %}
 
-                        {% if attempt.resend_approved_by %}
-                          <p>Approved by: {{ attempt.resend_approved_by }}</p>
-                          <p>Approval notes: {{ attempt.resend_approval_notes|default:"—" }}</p>
-                        {% endif %}
+                      {% if payout.failure_reason %}
+                        <div class="pd-alert pd-alert--bad">
+                          <i class="fa-solid fa-circle-xmark" aria-hidden="true"></i>
+                          <div><strong>Failure reason</strong><span>{{ payout.failure_reason }}</span></div>
+                        </div>
+                      {% endif %}
 
-                        {% if attempt.resend_rejected_by %}
-                          <p>Rejected by: {{ attempt.resend_rejected_by }}</p>
-                          <p>Rejection reason: {{ attempt.resend_rejection_reason|default:"—" }}</p>
-                        {% endif %}
+                      <div class="pd-split">
+                        <div>
+                          <h4 class="pd-sub">Money breakdown</h4>
+                          <dl class="pd-facts" style="margin:0;">
+                            <div class="pd-fact"><dt>Buyer paid</dt><dd>Tsh {{ payout.gross_amount|floatformat:"0"|intcomma }}</dd></div>
+                            <div class="pd-fact"><dt>Buyer-funded commission</dt><dd>Tsh {{ payout.commission_amount|floatformat:"0"|intcomma }}</dd></div>
+                            <div class="pd-fact pd-fact--key"><dt>Seller receives</dt><dd>Tsh {{ payout.amount|floatformat:"0"|intcomma }}</dd></div>
+                            <div class="pd-fact"><dt>AzamPay fee</dt><dd>Paid by Exxabay</dd></div>
+                          </dl>
+                        </div>
+                        <div>
+                          <h4 class="pd-sub">Record</h4>
+                          <dl class="pd-facts" style="margin:0;">
+                            <div class="pd-fact"><dt>Created</dt><dd>{{ payout.created_at|date:"M d, Y H:i" }}</dd></div>
+                            <div class="pd-fact"><dt>Created by</dt><dd>{{ payout.created_by.username|default:"System" }}</dd></div>
+                            <div class="pd-fact"><dt>Items</dt><dd>{{ payout.order_items.count }}</dd></div>
+                            <div class="pd-fact">
+                              <dt>AzamPay PG reference</dt>
+                              <dd>
+                                {% if payout.pg_reference_id %}
+                                  <span class="pd-ref">{{ payout.pg_reference_id }}
+                                    <button type="button" class="pd-btn pd-btn--sm" aria-label="Copy PG reference" onclick="navigator.clipboard.writeText('{{ payout.pg_reference_id|escapejs }}')"><i class="fa-regular fa-copy" aria-hidden="true"></i></button>
+                                  </span>
+                                {% else %}Not available yet{% endif %}
+                              </dd>
+                            </div>
+                          </dl>
+                        </div>
+                      </div>
 
-                        {% if attempt.resend_executed_by %}
-                          <p>Executed by: {{ attempt.resend_executed_by }}</p>
-                        {% endif %}
+                      <!-- Transfer attempts -->
+                      <div>
+                        <h4 class="pd-sub">Transfer attempts</h4>
+                        <p class="pd-note">
+                          <b>Attempt</b> is our record of the submission. <b>AzamPay says</b> is the status AzamPay reported when we checked.
+                          "Accepted" with "Success" means the money arrived.
+                        </p>
 
-                        {% if attempt.status == "awaiting_approval" and attempt.resend_requested_by_id != request.user.id %}
-                          <form method="post" action="{% url 'control_panel:decide_seller_payout_resend' attempt.id %}">
-                            {% csrf_token %}
-                            <label for="resend-notes-{{ attempt.id }}">Decision notes</label>
-                            <textarea
-                              id="resend-notes-{{ attempt.id }}"
-                              name="approval_notes"
-                              minlength="10"
-                              required
-                              rows="3"
-                            ></textarea>
+                        {% for attempt in payout.transfer_attempts.all %}
+                          <div class="pd-attempt">
+                            <div class="pd-attempt__head">
+                              <div class="pd-attempt__title">
+                                Attempt #{{ attempt.id }}
+                                {% if forloop.first %}<span class="pd-pill pd-pill--info">Latest</span>{% endif %}
+                                {% if attempt.is_resend %}<span class="pd-pill pd-pill--muted">Resend</span>{% endif %}
+                              </div>
+                              <div class="pd-attempt__pills">
+                                <span class="pd-pill pd-pill--muted">Attempt: {{ attempt.get_status_display }}</span>
+                                {% if attempt.gateway_status == "success" %}<span class="pd-pill pd-pill--ok">AzamPay: {{ attempt.get_gateway_status_display }}</span>
+                                {% elif attempt.gateway_status == "failed" %}<span class="pd-pill pd-pill--bad">AzamPay: {{ attempt.get_gateway_status_display }}</span>
+                                {% elif attempt.gateway_status %}<span class="pd-pill pd-pill--warn">AzamPay: {{ attempt.get_gateway_status_display }}</span>
+                                {% else %}<span class="pd-pill pd-pill--warn">AzamPay: Not verified</span>{% endif %}
+                              </div>
+                            </div>
 
-                            <button class="btn btn--primary" type="submit" name="decision" value="approve">
-                              Approve resend
-                            </button>
+                            <dl class="pd-facts" style="margin:0;">
+                              <div class="pd-fact"><dt>External reference</dt><dd class="pd-ref">{{ attempt.external_reference_id|default:"—" }}</dd></div>
+                              <div class="pd-fact"><dt>PG reference</dt><dd class="pd-ref">{{ attempt.pg_reference_id|default:"—" }}</dd></div>
+                              <div class="pd-fact"><dt>FSP reference</dt><dd class="pd-ref">{{ attempt.fsp_reference_id|default:"—" }}</dd></div>
+                              <div class="pd-fact"><dt>Submitted</dt><dd>{{ attempt.submitted_at|date:"M d, H:i"|default:"—" }}</dd></div>
+                              <div class="pd-fact"><dt>Verified with AzamPay</dt><dd>{{ attempt.verified_at|date:"M d, H:i"|default:"—" }}</dd></div>
+                            </dl>
 
-                            <button class="btn btn--outline" type="submit" name="decision" value="reject">
-                              Reject resend
-                            </button>
-                          </form>
-                        {% endif %}
+                            {% if attempt.error_message %}
+                              <div class="pd-alert pd-alert--bad"><i class="fa-solid fa-circle-xmark" aria-hidden="true"></i><div><strong>Error</strong><span>{{ attempt.error_message }}</span></div></div>
+                            {% endif %}
 
-                        {% if attempt.status == "claimed" and attempt.resend_approved_by_id == request.user.id and attempt.resend_requested_by_id != request.user.id %}
-                          <div class="mobile-money-note">
-                            <strong>Final transfer authorization</strong>
-                            <span>Executing this approved resend will submit a new mobile money transfer to AzamPay.</span>
+                            {% if attempt.is_resend %}
+                              <div class="pd-alert pd-alert--info">
+                                <i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>
+                                <div>
+                                  <strong>Resend history</strong>
+                                  <span>
+                                    Reason: {{ attempt.authorization_reason|default:"—" }}<br>
+                                    Requested by {{ attempt.resend_requested_by|default:"—" }}
+                                    {% if attempt.resend_approved_by %}<br>Approved by {{ attempt.resend_approved_by }}: {{ attempt.resend_approval_notes|default:"—" }}{% endif %}
+                                    {% if attempt.resend_rejected_by %}<br>Rejected by {{ attempt.resend_rejected_by }}: {{ attempt.resend_rejection_reason|default:"—" }}{% endif %}
+                                    {% if attempt.resend_executed_by %}<br>Sent by {{ attempt.resend_executed_by }}{% endif %}
+                                  </span>
+                                </div>
+                              </div>
+
+                              {% if attempt.status == "awaiting_approval" %}
+                                {% if attempt.resend_requested_by_id != request.user.id %}
+                                  <form class="pd-form" method="post" action="{% url 'control_panel:decide_seller_payout_resend' attempt.id %}">
+                                    {% csrf_token %}
+                                    <label for="resend-notes-{{ attempt.id }}">Your decision notes</label>
+                                    <textarea class="pd-input" id="resend-notes-{{ attempt.id }}" name="approval_notes" minlength="10" required rows="3" placeholder="Write the evidence you checked (at least 10 characters)"></textarea>
+                                    <div class="pd-actions">
+                                      <button class="pd-btn pd-btn--primary" type="submit" name="decision" value="approve">Approve resend</button>
+                                      <button class="pd-btn pd-btn--danger" type="submit" name="decision" value="reject">Reject resend</button>
+                                    </div>
+                                  </form>
+                                {% else %}
+                                  <span class="pd-pill pd-pill--warn">Another administrator must approve this resend</span>
+                                {% endif %}
+                              {% endif %}
+
+                              {% if attempt.status == "claimed" and attempt.resend_approved_by_id == request.user.id and attempt.resend_requested_by_id != request.user.id %}
+                                <div class="pd-alert pd-alert--warn" role="alert">
+                                  <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                                  <div><strong>Final step: this sends new money</strong><span>Running this approved resend submits another transfer to AzamPay.</span></div>
+                                </div>
+                                <form method="post" action="{% url 'control_panel:execute_seller_payout_resend' attempt.id %}">
+                                  {% csrf_token %}
+                                  <button class="pd-btn pd-btn--primary" type="submit">Send approved resend</button>
+                                </form>
+                              {% endif %}
+                            {% endif %}
                           </div>
+                        {% empty %}
+                          <div class="pd-attempt"><span class="pd-note" style="margin:0;">No transfer attempts yet. They appear once the payout is sent.</span></div>
+                        {% endfor %}
+                      </div>
 
-                          <form method="post" action="{% url 'control_panel:execute_seller_payout_resend' attempt.id %}">
+                      <!-- Resend request -->
+                      {% if s == "failed" %}
+                        <div class="pd-panel">
+                          <div class="pd-panel__head"><div><h3>Request a resend</h3><p>A second administrator has to approve it.</p></div><span class="pd-pill pd-pill--bad">Two-person approval</span></div>
+                          <div class="pd-alert pd-alert--warn" style="margin-bottom:14px;">
+                            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+                            <div><strong>A resend creates a new transfer</strong><span>Only ask for one after AzamPay has confirmed the first transfer failed. A timeout or unclear reply is not a failure.</span></div>
+                          </div>
+                          <form class="pd-form" method="post" action="{% url 'control_panel:request_seller_payout_resend' payout.id %}">
                             {% csrf_token %}
-                            <button class="btn btn--primary" type="submit">
-                              Execute approved resend
-                            </button>
+                            <label for="resend-reason-{{ payout.id }}">Why is a resend safe?</label>
+                            <textarea class="pd-input" id="resend-reason-{{ payout.id }}" name="reason" minlength="10" required rows="3" placeholder="Describe the confirmed failure (at least 10 characters)"></textarea>
+                            <div><button class="pd-btn" type="submit">Request resend</button></div>
                           </form>
+                        </div>
+                      {% elif s == "pending" or s == "processing" %}
+                        <div class="pd-alert pd-alert--info">
+                          <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                          <div><strong>Resend is locked</strong><span>AzamPay hasn't given a final answer. Check the status instead of sending again.</span></div>
+                        </div>
+                      {% endif %}
+
+                      <!-- Actions -->
+                      <div class="pd-actions">
+                        {% if s == "pending" or s == "processing" or s == "failed" %}
+                          <form method="post" action="{% url 'control_panel:reconcile_payout' payout.id %}">
+                            {% csrf_token %}
+                            <button class="pd-btn pd-btn--primary" type="submit" title="Checks an existing transfer. Never sends money."><i class="fa-solid fa-rotate" aria-hidden="true"></i> Check status with AzamPay</button>
+                          </form>
+                          <a class="pd-btn" href="{% url 'control_panel:investigate_seller_payout' payout.id %}"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i> Investigate</a>
                         {% endif %}
+                        {% if s == "pending" or s == "processing" %}
+                          <a class="pd-btn" href="{% url 'control_panel:request_seller_payout_resolution' payout.id %}"><i class="fa-solid fa-file-circle-question" aria-hidden="true"></i> Request resolution</a>
+                        {% endif %}
+                        {% if s == "previewed" %}
+                          <a class="pd-btn pd-btn--primary" href="{% url 'control_panel:seller_payouts' %}?preview={{ payout.id }}#confirm"><i class="fa-solid fa-eye" aria-hidden="true"></i> Review preview</a>
+                        {% endif %}
+                      </div>
+                      {% if s == "pending" or s == "processing" or s == "failed" %}
+                        <p class="pd-note" style="margin:0;">Checking status only reads the existing transfer. It never sends money.</p>
                       {% endif %}
                     </div>
-                  {% empty %}
-                    <p>No transfer attempts recorded.</p>
-                  {% endfor %}
-                </section>
-
-                <form method="post" action="{% url 'control_panel:request_seller_payout_resend' payout.id %}">
-                  {% csrf_token %}
-                  <label for="resend-reason-{{ payout.id }}">Reason for requesting a resend</label>
-                  <textarea
-                    id="resend-reason-{{ payout.id }}"
-                    name="reason"
-                    minlength="10"
-                    required
-                    rows="3"
-                  ></textarea>
-                  <button class="btn btn--outline" type="submit">
-                    Request payout resend
-                  </button>
-                </form>
-              {% endif %}
-
-              <div class="product-detail__actions">
-                {% if payout.status == "pending" or payout.status == "processing" or payout.status == "failed" %}
-                  <a class="btn btn--outline" href="{% url 'control_panel:investigate_seller_payout' payout.id %}">
-                    <i class="fa-solid fa-magnifying-glass" style="margin-right: 5px;" aria-hidden="true"></i>
-                    <span>Investigate payout</span>
-                  </a>
-                {% endif %}
-                {% if payout.status == "pending" or payout.status == "processing" %}
-                  <a class="btn btn--outline" href="{% url 'control_panel:request_seller_payout_resolution' payout.id %}">
-                    <i class="fa-solid fa-file-circle-question" style="margin-right: 5px;" aria-hidden="true"></i>
-                    <span>Request resolution</span>
-                  </a>
-                {% endif %}
-                {% if payout.status == "pending" or payout.status == "processing" or payout.status == "failed" %}
-                  <form method="post" action="{% url 'control_panel:reconcile_payout' payout.id %}">
-                    {% csrf_token %}
-                    <button class="btn btn--primary" type="submit">
-                      <i class="fa-solid fa-shield-halved" style="margin-right: 5px;" aria-hidden="true"></i>
-                      <span>Reconcile payout</span>
-                    </button>
-                  </form>
-                {% endif %}
-            
-                {% if payout.status == "previewed" %}
-                  <a class="btn btn--primary" href="{% url 'control_panel:seller_payouts' %}?preview={{ payout.id }}">
-                    <i class="fa-solid fa-eye" style="margin-right: 5px;" aria-hidden="true"></i>
-                    <span>Review preview</span>
-                  </a>
-                {% endif %}
-              </div>
-            </article>
-          {% empty %}
-            <section class="cart-empty" aria-labelledby="no-payout-history-title">
-              <div class="cart-empty__icon">0</div>
-              <h2 id="no-payout-history-title">No payout history yet</h2>
-              <p>Previewed and confirmed seller payouts will appear here.</p>
-            </section>
-          {% endfor %}
-        </section>
+                  </td>
+                </tr>
+                {% endwith %}
+              {% empty %}
+                <tr><td colspan="7"><div class="pd-empty"><h3>No payouts yet</h3><p>Preview a seller payout above and it will be tracked here.</p></div></td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+          <div class="pd-empty" id="pd-nomatch" hidden><h3>No payouts match</h3><p>Try another filter or search term.</p></div>
+        </div>
 
         {% if payouts.has_other_pages %}
-          <div class="product-detail__actions" aria-label="Payout history pagination">
-            {% if payouts.has_previous %}
-              <a class="btn btn--outline" href="?seller_page={{ seller_rows.number }}&payout_page={{ payouts.previous_page_number }}">Previous payouts</a>
-            {% endif %}
-            <span class="badge">Payout page {{ payouts.number }} of {{ payouts.paginator.num_pages }}</span>
-            {% if payouts.has_next %}
-              <a class="btn btn--outline" href="?seller_page={{ seller_rows.number }}&payout_page={{ payouts.next_page_number }}">Next payouts</a>
-            {% endif %}
+          <div class="pd-pager">
+            {% if payouts.has_previous %}<a class="pd-btn pd-btn--sm" href="?seller_page={{ seller_rows.number }}&payout_page={{ payouts.previous_page_number }}#records">Previous</a>{% endif %}
+            <span>Page {{ payouts.number }} of {{ payouts.paginator.num_pages }}</span>
+            {% if payouts.has_next %}<a class="pd-btn pd-btn--sm" href="?seller_page={{ seller_rows.number }}&payout_page={{ payouts.next_page_number }}#records">Next</a>{% endif %}
           </div>
         {% endif %}
-      </div>
+      </section>
 
-      <aside class="cart-summary" aria-labelledby="payout-summary-title">
-        <p class="section-heading__eyebrow">Payout summary</p>
-        <h2 id="payout-summary-title">Merchant balance</h2>
+      <!-- ================= SAFETY ================= -->
+      <section id="safety" class="pd-panel" aria-labelledby="safety-title">
+        <div class="pd-panel__head"><div><h3 id="safety-title">How a payout is confirmed</h3><p>Each stage means something different. Only the last one means the seller has the money.</p></div></div>
+        <ol class="pd-steps" style="margin-bottom:8px;">
+          <li class="pd-step is-done">Prepared</li>
+          <li class="pd-step is-done">Submitted</li>
+          <li class="pd-step is-done">Processing</li>
+          <li class="pd-step is-done">Verified paid</li>
+        </ol>
+        <p class="pd-note" style="margin:0;">
+          A successful web response or an AzamPay acceptance is not proof of payment. If the outcome is unknown, check its status. Never send again until the first transfer is confirmed failed, and a resend needs a second administrator's approval.
+        </p>
+      </section>
 
-        <div class="metrics-grid detail-panel__metrics">
-          <div class="metric">
-            <span class="metric__label">Gateway balance</span>
-            <strong>
-              {% if gateway_balance %}
-                Tsh {{ gateway_balance.balance|floatformat:"0"|intcomma }}
-              {% else %}
-                Unavailable
-              {% endif %}
-            </strong>
-          </div>
-          <div class="metric">
-            <span class="metric__label">Eligible payable</span>
-            <strong>Tsh {{ total_payable|floatformat:"0"|intcomma }}</strong>
-          </div>
-          <div class="metric">
-            <span class="metric__label">Successful payouts</span>
-            <strong>Tsh {{ payout_summary.success_amount|floatformat:"0"|intcomma }}</strong>
-          </div>
-          <div class="metric">
-            <span class="metric__label">In progress</span>
-            <strong>Tsh {{ payout_summary.processing_amount|floatformat:"0"|intcomma }}</strong>
-          </div>
-        </div>
+    </main>
+  </div>
 
-        <dl class="cart-summary__lines">
-          <div>
-            <dt>Eligible order status</dt>
-            <dd>{{ eligible_statuses|title }}</dd>
-          </div>
-          <div>
-            <dt>Payout channel</dt>
-            <dd>Mobile money</dd>
-          </div>
-          <div>
-            <dt>Admin access</dt>
-            <dd>Superuser only</dd>
-          </div>
-        </dl>
+  <script>
+    (function () {
+      var rows = Array.prototype.slice.call(document.querySelectorAll('.pd-row'));
+      var chips = document.querySelectorAll('.pd-chip');
+      var search = document.getElementById('pd-search');
+      var nomatch = document.getElementById('pd-nomatch');
+      var filter = 'all';
 
-        <a class="btn btn--outline cart-summary__checkout" href="{% url 'control_panel:dashboard' %}">
-          <i class="fa-solid fa-user-shield" style="margin-right: 5px;" aria-hidden="true"></i>
-          <span>Back to control panel</span>
-        </a>
+      function inGroup(r, g) { return g === 'all' || (r.dataset.groups || '').split(' ').indexOf(g) > -1; }
 
-        <div class="mobile-money-note">
-          <strong>Payout safety</strong>
-          <span>Only eligible, unpaid seller order items may be paid. An unknown outcome must be investigated; never initiate another transfer until the original outcome is confirmed. Failed or reversed payouts require an authorized recovery process before any new attempt.</span>
-        </div>
-      </aside>
-    </section>
-  </main>
+      function apply() {
+        var q = (search.value || '').trim().toLowerCase(), shown = 0;
+        rows.forEach(function (r) {
+          var ok = inGroup(r, filter) && (!q || r.dataset.search.toLowerCase().indexOf(q) > -1);
+          r.hidden = !ok;
+          var d = r.nextElementSibling;
+          if (!ok && d) { d.hidden = true; }
+          if (ok) shown++;
+        });
+        if (nomatch) nomatch.hidden = shown > 0 || rows.length === 0;
+      }
+
+      ['all', 'attention', 'verified', 'failed'].forEach(function (g) {
+        var el = document.querySelector('[data-count="' + g + '"]');
+        if (el) el.textContent = rows.filter(function (r) { return inGroup(r, g); }).length;
+      });
+
+      chips.forEach(function (c) {
+        c.addEventListener('click', function () {
+          chips.forEach(function (x) { x.classList.remove('is-active'); });
+          c.classList.add('is-active'); filter = c.dataset.filter; apply();
+        });
+      });
+      if (search) search.addEventListener('input', apply);
+
+      document.querySelectorAll('[data-toggle]').forEach(function (b) {
+        b.addEventListener('click', function () {
+          var d = document.getElementById(b.dataset.toggle);
+          var open = d.hidden;
+          d.hidden = !open;
+          b.setAttribute('aria-expanded', open ? 'true' : 'false');
+        });
+      });
+
+      var links = document.querySelectorAll('.pd-nav a[href^="#"]');
+      links.forEach(function (a) {
+        a.addEventListener('click', function () {
+          links.forEach(function (x) { x.classList.remove('is-active'); });
+          a.classList.add('is-active');
+        });
+      });
+
+      // Open the drawer for a payout linked as #payout-ID or after a form redirect.
+      var m = location.hash.match(/^#drawer-(\d+)$/);
+      if (m) { var t = document.getElementById('drawer-' + m[1]); if (t) t.hidden = false; }
+    })();
+  </script>
 
   {% include 'partials/footer.html' %}
-
   <script src="{% static 'js/scripts.js' %}"></script>
 
 {% endblock %}

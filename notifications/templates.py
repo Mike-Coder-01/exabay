@@ -1,42 +1,51 @@
+BUYER_DASHBOARD_URL = "https://www.exxabay.co.tz/users/dashboard/"
+
 
 def payment_success_buyer(*, amount, product_name, seller_name):
     return (
-        f"Exxabay: Your payment of TSh {amount} for "
-        f"{product_name} was successful. "
-        "Our team will contact you soon. Thank you for shopping with Exxabay."
+        f"Exxabay: Malipo yako ya TSh {amount} kwa "
+        f"{product_name} yamefanikiwa. Tutakujulisha bidhaa "
+        "zitakaposafirishwa. Asante kwa kununua Exxabay."
     )
+
 
 def payment_success_seller(*, buyer_name, product_name, amount):
     return (
-        f"Exxabay: You have received a new paid order from "
-        f"{buyer_name} for {product_name}, worth TSh {amount}. "
-        "Log in to your seller dashboard and process the order."
+        f"Exxabay: Umepokea oda mpya iliyolipiwa kutoka kwa "
+        f"{buyer_name} ya bidhaa {product_name}, yenye thamani ya "
+        f"TSh {amount}. Ingia kwenye dashibodi yako ya muuzaji "
+        "kuandaa oda."
     )
+
 
 def order_shipped_buyer(*, product_name, seller_name):
     return (
-        f"Exxabay: Your order for {product_name} from {seller_name} "
-        "has been marked as shipped. Once received, inspect your order "
-        "and confirm receipt or raise a dispute through your Exxabay account."
+        f"Exxabay: Oda yako ya {product_name} kutoka kwa "
+        f"{seller_name} imesafirishwa. Ukiipokea, kagua bidhaa "
+        "kisha thibitisha kupokea au wasilisha malalamiko kupitia "
+        f"akaunti yako: {BUYER_DASHBOARD_URL} "
+        "Fanya hivyo ndani ya saa 60 tangu oda isafirishwe."
     )
 
 
 def receipt_confirmed_seller(*, product_name):
     return (
-        f"Exxabay: The buyer has confirmed receipt of {product_name}. "
-        "Your order is now eligible for payout processing, subject to Exxabay checks."
+        f"Exxabay: Mnunuzi amethibitisha kupokea {product_name}. "
+        "Oda hii sasa inastahili kuingizwa kwenye mchakato wa malipo, "
+        "baada ya ukaguzi wa Exxabay."
     )
 
 
 def dispute_opened_buyer(*, product_name):
     return (
-        f"Exxabay: Your dispute for {product_name} has been submitted. "
-        "Our team will review it and contact you."
+        f"Exxabay: Malalamiko yako kuhusu {product_name} "
+        "yamepokelewa. Timu yetu itayapitia na kuwasiliana nawe."
     )
 
 
 def dispute_opened_seller(*, product_name):
     return (
-        f"Exxabay: A dispute has been raised for {product_name}. "
-        "The related payout is paused pending review. Please check your seller dashboard."
+        f"Exxabay: Mnunuzi amewasilisha malalamiko kuhusu "
+        f"{product_name}. Malipo ya oda hii yamesitishwa wakati "
+        "wa uchunguzi. Tafadhali angalia dashibodi yako ya muuzaji."
     )

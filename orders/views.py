@@ -129,10 +129,9 @@ def _queue_payment_sms_notifications(order, payment):
             recipient=order.user,
             phone_number=buyer_phone,
             message=(
-                f"Exxabay: Your payment of TSh {payment.amount} "
-                f"for order #{order.pk} was successful. "
-                "We will notify you when your items are shipped. "
-                "Thank you for shopping with Exxabay."
+                f"Exxabay: Malipo yako ya TSh {payment.amount} "
+                f"kwa oda #{order.pk} yamefanikiwa. Tutakujulisha "
+                "bidhaa zitakaposafirishwa. Asante kwa kutumia Exxabay."
             ),
         )
     else:
@@ -194,11 +193,9 @@ def _queue_payment_sms_notifications(order, payment):
             recipient=seller_user,
             phone_number=seller_phone,
             message=(
-                f"Exxabay: Hello {seller_name}, you have received "
-                f"a new paid order #{order.pk}. "
-                f"Products: {product_summary}. "
-                "Please log in to your seller dashboard "
-                "and process the order."
+                f"Exxabay: Habari {seller_name}, umepokea oda mpya "
+                f"iliyolipiwa #{order.pk}. Bidhaa: {product_summary}. "
+                "Ingia kwenye dashibodi yako ya muuzaji kuandaa oda."
             ),
         )
 
@@ -888,12 +885,12 @@ def confirm_received(request, fulfillment_id):
                 recipient=seller_user,
                 phone_number=seller_phone,
                 message=(
-                    f"Exxabay: Hello {seller_name}, the buyer "
-                    f"has confirmed receipt of order "
+                    f"Exxabay: Habari {seller_name}, mnunuzi "
+                    f"amethibitisha kupokea oda "
                     f"#{fulfillment.order_id}. "
-                    f"Products: {product_summary}. "
-                    "Your order is now eligible for payout "
-                    "processing. Thank you for selling with Exxabay."
+                    f"Bidhaa: {product_summary}. "
+                    "Oda hii sasa inastahili kuingizwa kwenye "
+                    "mchakato wa malipo baada ya ukaguzi wa Exxabay."
                 ),
             )
 
@@ -998,11 +995,13 @@ def mark_order_shipped(request, fulfillment_id):
                 recipient=buyer,
                 phone_number=buyer_phone,
                 message=(
-                    f"Exxabay: Your order #{fulfillment.order_id} "
-                    f"from {seller_name} has been shipped. "
-                    f"Items: {product_summary}. "
-                    "You have 60 hours from shipment to confirm "
-                    "receipt or report a problem through Exxabay."
+                    f"Exxabay: Oda yako #{fulfillment.order_id} "
+                    f"kutoka kwa {seller_name} imesafirishwa. "
+                    f"Bidhaa: {product_summary}. Ukiipokea, kagua "
+                    "bidhaa kisha thibitisha kupokea au wasilisha "
+                    "malalamiko kupitia akaunti yako: "
+                    "https://www.exxabay.co.tz/users/dashboard/ "
+                    "Fanya hivyo ndani ya saa 60 tangu oda isafirishwe."
                 ),
             )
 
@@ -1254,11 +1253,10 @@ def report_fulfillment_problem(request, fulfillment_id):
                     recipient=buyer,
                     phone_number=buyer_phone,
                     message=(
-                        f"Exxabay: Your dispute for order "
-                        f"#{fulfillment.order_id} has been submitted "
-                        "successfully. The seller's payout is on hold "
-                        "while our team reviews your report. "
-                        "We will update you on the outcome."
+                        f"Exxabay: Malalamiko yako kuhusu oda "
+                        f"#{fulfillment.order_id} yamepokelewa. "
+                        "Malipo ya muuzaji yamesitishwa wakati timu "
+                        "yetu inafanya uchunguzi. Tutakujulisha matokeo."
                     ),
                 )
             else:
@@ -1302,13 +1300,13 @@ def report_fulfillment_problem(request, fulfillment_id):
                     recipient=seller_user,
                     phone_number=seller_phone,
                     message=(
-                        f"Exxabay: Hello {seller_name}, a buyer has "
-                        f"reported a problem with order "
+                        f"Exxabay: Habari {seller_name}, mnunuzi "
+                        f"amewasilisha malalamiko kuhusu oda "
                         f"#{fulfillment.order_id}. "
-                        f"Products: {product_summary}. "
-                        "Your payout for this delivery is on hold "
-                        "while Exxabay reviews the dispute. "
-                        "Please check your seller dashboard."
+                        f"Bidhaa: {product_summary}. "
+                        "Malipo ya oda hii yamesitishwa wakati "
+                        "Exxabay inafanya uchunguzi. Tafadhali "
+                        "angalia dashibodi yako ya muuzaji."
                     ),
                 )
             else:

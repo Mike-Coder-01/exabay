@@ -58,7 +58,8 @@ from .models import (
 )
 from products.models import Product
 from .utility import Payments, token_generation
-
+from notifications.models import Notification
+from notifications.services import create_sms_notification
 logger = logging.getLogger(__name__)
 
 
@@ -98,6 +99,108 @@ def _cancel_order(order, payment, reason=""):
 
     logger.info("[CANCEL] order=%s reason=%s", order.id, reason)
 
+def _queue_payment_sms_notifications(order, payment):
+    """
+    Queue payment confirmation SMS notifications for:
+    1. The buyer.
+    2. Every seller involved in the order.
+
+    This function must be called inside the payment transaction.
+    It queues SMS records only; the notification worker sends them later.
+    """
+
+    items = list(
+        order.items.select_related(
+            "product",
+            "product__seller",
+            "product__seller__user",
+        )
+    )
+
+    # ---------------------------------------------------------
+    # 1. Notify the buyer
+    # ---------------------------------------------------------
+    buyer_phone = _normalize_phone(order.user.phone_number)
+
+    if buyer_phone:
+        create_sms_notification(
+            event_type=Notification.EVENT_PAYMENT_SUCCESS,
+            event_key=f"payment:{payment.pk}:buyer",
+            recipient=order.user,
+            phone_number=buyer_phone,
+            message=(
+                f"Exxabay: Your payment of TSh {payment.amount} "
+                f"for order #{order.pk} was successful. "
+                "We will notify you when your items are shipped. "
+                "Thank you for shopping with Exxabay."
+            ),
+        )
+    else:
+        logger.warning(
+            "[SMS] Buyer has no phone number. Order=%s",
+            order.pk,
+        )
+
+    # ---------------------------------------------------------
+    # 2. Group order items by seller
+    # ---------------------------------------------------------
+    seller_groups = {}
+
+    for item in items:
+        seller = item.product.seller
+
+        if seller.pk not in seller_groups:
+            seller_groups[seller.pk] = {
+                "seller": seller,
+                "items": [],
+            }
+
+        seller_groups[seller.pk]["items"].append(item)
+
+    # ---------------------------------------------------------
+    # 3. Notify each seller once
+    # ---------------------------------------------------------
+    for seller_id, group in seller_groups.items():
+        seller = group["seller"]
+        seller_user = seller.user
+
+        seller_phone = _normalize_phone(
+            seller_user.phone_number
+        )
+
+        if not seller_phone:
+            logger.warning(
+                "[SMS] Seller has no phone number. "
+                "Seller=%s Order=%s",
+                seller_id,
+                order.pk,
+            )
+            continue
+
+        product_summary = ", ".join(
+            f"{item.product.name} (x{item.quantity})"
+            for item in group["items"]
+        )
+
+        seller_name = (
+            seller.business_name
+            or seller_user.get_full_name()
+            or seller_user.username
+        )
+
+        create_sms_notification(
+            event_type=Notification.EVENT_PAYMENT_SUCCESS,
+            event_key=f"payment:{payment.pk}:seller:{seller_id}",
+            recipient=seller_user,
+            phone_number=seller_phone,
+            message=(
+                f"Exxabay: Hello {seller_name}, you have received "
+                f"a new paid order #{order.pk}. "
+                f"Products: {product_summary}. "
+                "Please log in to your seller dashboard "
+                "and process the order."
+            ),
+        )
 
 class InsufficientStockError(Exception):
     pass
@@ -623,6 +726,10 @@ def payment_callback(request):
                 order.status = "paid"
                 order.save(update_fields=["status"])
 
+                # Queue buyer and seller payment confirmation SMS.
+                # The worker will send the actual SMS outside this callback.
+                _queue_payment_sms_notifications(order, payment)
+
                 Cart.objects.filter(user=order.user).delete()
 
                 logger.info(
@@ -703,8 +810,6 @@ def order_detail(request, order_id):
         "order": order
     })
 
-
-
 from django.contrib.auth.decorators import login_required
 from django.contrib import messages
 from django.core.exceptions import ValidationError
@@ -715,7 +820,6 @@ from django.views.decorators.http import require_POST
 from orders.models import SellerFulfillment
 
 
-
 @login_required
 @require_POST
 def confirm_received(request, fulfillment_id):
@@ -724,13 +828,18 @@ def confirm_received(request, fulfillment_id):
         fulfillment = get_object_or_404(
             SellerFulfillment.objects
             .select_for_update()
-            .select_related("order", "seller"),
+            .select_related(
+                "order",
+                "seller",
+                "seller__user",
+            ),
             pk=fulfillment_id,
             order__user=request.user,
         )
 
         try:
             fulfillment.confirm_received()
+
         except ValidationError as error:
             messages.error(
                 request,
@@ -739,6 +848,60 @@ def confirm_received(request, fulfillment_id):
             return redirect(
                 "orders:order_detail",
                 order_id=fulfillment.order_id,
+            )
+
+        # --------------------------------------------------
+        # Queue SMS notification for the seller
+        # --------------------------------------------------
+
+        seller = fulfillment.seller
+        seller_user = seller.user
+        seller_phone = _normalize_phone(
+            seller_user.phone_number
+        )
+
+        if seller_phone:
+
+            seller_name = (
+                seller.business_name
+                or seller_user.get_full_name()
+                or seller_user.username
+            )
+
+            items = (
+                fulfillment.order.items
+                .filter(fulfillment=fulfillment)
+                .select_related("product")
+            )
+
+            product_summary = ", ".join(
+                f"{item.product.name} (x{item.quantity})"
+                for item in items
+            )
+
+            create_sms_notification(
+                event_type=Notification.EVENT_RECEIPT_CONFIRMED,
+                event_key=(
+                    f"fulfillment:{fulfillment.pk}:"
+                    "receipt_confirmed:seller"
+                ),
+                recipient=seller_user,
+                phone_number=seller_phone,
+                message=(
+                    f"Exxabay: Hello {seller_name}, the buyer "
+                    f"has confirmed receipt of order "
+                    f"#{fulfillment.order_id}. "
+                    f"Products: {product_summary}. "
+                    "Your order is now eligible for payout "
+                    "processing. Thank you for selling with Exxabay."
+                ),
+            )
+
+        else:
+            logger.warning(
+                "[SMS] Seller has no phone number. "
+                "Fulfillment=%s",
+                fulfillment.pk,
             )
 
         order_id = fulfillment.order_id
@@ -770,6 +933,7 @@ from orders.models import (
 )
 from control_panel.models import SellerPayout
 
+
 @seller_onboarding_required
 @require_POST
 def mark_order_shipped(request, fulfillment_id):
@@ -779,7 +943,12 @@ def mark_order_shipped(request, fulfillment_id):
         fulfillment = get_object_or_404(
             SellerFulfillment.objects
             .select_for_update()
-            .select_related("order", "seller"),
+            .select_related(
+                "order",
+                "order__user",
+                "seller",
+                "seller__user",
+            ),
             pk=fulfillment_id,
             seller__user=request.user,
         )
@@ -793,6 +962,56 @@ def mark_order_shipped(request, fulfillment_id):
                 "; ".join(error.messages),
             )
             return redirect("orders:seller_orders")
+
+        # --------------------------------------------------
+        # Queue SMS notification for the buyer
+        # --------------------------------------------------
+
+        buyer = fulfillment.order.user
+        buyer_phone = _normalize_phone(buyer.phone_number)
+
+        if buyer_phone:
+
+            seller = fulfillment.seller
+            seller_name = (
+                seller.business_name
+                or seller.user.get_full_name()
+                or seller.user.username
+            )
+
+            items = (
+                fulfillment.order.items
+                .filter(fulfillment=fulfillment)
+                .select_related("product")
+            )
+
+            product_summary = ", ".join(
+                f"{item.product.name} (x{item.quantity})"
+                for item in items
+            )
+
+            create_sms_notification(
+                event_type=Notification.EVENT_ORDER_SHIPPED,
+                event_key=(
+                    f"fulfillment:{fulfillment.pk}:shipped:buyer"
+                ),
+                recipient=buyer,
+                phone_number=buyer_phone,
+                message=(
+                    f"Exxabay: Your order #{fulfillment.order_id} "
+                    f"from {seller_name} has been shipped. "
+                    f"Items: {product_summary}. "
+                    "You have 60 hours from shipment to confirm "
+                    "receipt or report a problem through Exxabay."
+                ),
+            )
+
+        else:
+            logger.warning(
+                "[SMS] Buyer has no phone number. "
+                "Fulfillment=%s",
+                fulfillment.pk,
+            )
 
     messages.success(
         request,
@@ -1001,7 +1220,7 @@ def report_fulfillment_problem(request, fulfillment_id):
                 )
 
             # --------------------------------------------------
-            # STEP 8: Create dispute and block payout
+            # STEP 8: Create dispute, block payout and queue SMS
             # --------------------------------------------------
 
             FulfillmentDispute.objects.create(
@@ -1017,6 +1236,86 @@ def report_fulfillment_problem(request, fulfillment_id):
                     "updated_at",
                 ]
             )
+
+            # --------------------------------------------------
+            # STEP 8A: Queue SMS notification for the buyer
+            # --------------------------------------------------
+
+            buyer = fulfillment.order.user
+            buyer_phone = _normalize_phone(buyer.phone_number)
+
+            if buyer_phone:
+                create_sms_notification(
+                    event_type=Notification.EVENT_DISPUTE_OPENED,
+                    event_key=(
+                        f"fulfillment:{fulfillment.pk}:"
+                        "dispute_opened:buyer"
+                    ),
+                    recipient=buyer,
+                    phone_number=buyer_phone,
+                    message=(
+                        f"Exxabay: Your dispute for order "
+                        f"#{fulfillment.order_id} has been submitted "
+                        "successfully. The seller's payout is on hold "
+                        "while our team reviews your report. "
+                        "We will update you on the outcome."
+                    ),
+                )
+            else:
+                logger.warning(
+                    "[SMS] Buyer has no phone number. Fulfillment=%s",
+                    fulfillment.pk,
+                )
+
+            # --------------------------------------------------
+            # STEP 8B: Queue SMS notification for the seller
+            # --------------------------------------------------
+
+            seller = fulfillment.seller
+            seller_user = seller.user
+            seller_phone = _normalize_phone(seller_user.phone_number)
+
+            if seller_phone:
+                seller_name = (
+                    seller.business_name
+                    or seller_user.get_full_name()
+                    or seller_user.username
+                )
+
+                items = (
+                    fulfillment.order.items
+                    .filter(fulfillment=fulfillment)
+                    .select_related("product")
+                )
+
+                product_summary = ", ".join(
+                    f"{item.product.name} (x{item.quantity})"
+                    for item in items
+                )
+
+                create_sms_notification(
+                    event_type=Notification.EVENT_DISPUTE_OPENED,
+                    event_key=(
+                        f"fulfillment:{fulfillment.pk}:"
+                        "dispute_opened:seller"
+                    ),
+                    recipient=seller_user,
+                    phone_number=seller_phone,
+                    message=(
+                        f"Exxabay: Hello {seller_name}, a buyer has "
+                        f"reported a problem with order "
+                        f"#{fulfillment.order_id}. "
+                        f"Products: {product_summary}. "
+                        "Your payout for this delivery is on hold "
+                        "while Exxabay reviews the dispute. "
+                        "Please check your seller dashboard."
+                    ),
+                )
+            else:
+                logger.warning(
+                    "[SMS] Seller has no phone number. Fulfillment=%s",
+                    fulfillment.pk,
+                )
 
         # --------------------------------------------------
         # STEP 9: Confirm submission

@@ -71,6 +71,7 @@ INSTALLED_APPS = [
 
     "users.apps.UsersConfig",
     "control_panel",
+    "notifications",
     "products",
     "orders",
     "main",
@@ -557,3 +558,7 @@ AZAMPAY_SCHEDULED_SUBMISSIONS_ENABLED = env.bool(
     "AZAMPAY_SCHEDULED_SUBMISSIONS_ENABLED",
     default=False,
 )
+
+# SMS CONFIGURATIOS
+NEXTSMS_API_TOKEN = env("NEXTSMS_API_TOKEN", default="")
+NEXTSMS_SENDER_ID = env("NEXTSMS_SENDER_ID", default="NEXTSMS")

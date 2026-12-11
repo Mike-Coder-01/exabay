@@ -14,8 +14,17 @@ from django.utils.dateparse import parse_date
 from django.views.decorators.http import require_POST
 from orders.models import Order, OrderItem
 from users.models import SellerProfile, User
-from .forms import ContactUserForm, SellerRejectionForm
-from .models import AdminNotification, SellerPayout, SellerVerificationReview
+from .forms import (
+    ContactUserForm,
+    SellerRejectionForm,
+    FulfillmentDisputeDecisionForm,
+)
+from .models import (
+    AdminNotification,
+    SellerPayout,
+    SellerPayoutReservation,
+    SellerVerificationReview,
+)
 from django.db import transaction, IntegrityError
 from .payout_services import (
     create_mobile_money_payout,
@@ -54,6 +63,8 @@ from django.shortcuts import get_object_or_404, redirect
 from django.views.decorators.http import require_POST
 from orders.models import SellerFulfillment
 from orders.models import FulfillmentDispute
+from notifications.models import Notification
+from notifications.services import create_sms_notification
 from django.db.models import Q
 from django.utils import timezone
 from decimal import Decimal
@@ -665,6 +676,275 @@ def seller_payouts(request):
             "open_disputes": open_disputes,
         },
     )
+
+
+def _normalize_dispute_phone(raw):
+    digits = "".join(
+        character for character in str(raw or "")
+        if character.isdigit()
+    )
+
+    if len(digits) == 10 and digits.startswith("0"):
+        return "255" + digits[1:]
+
+    if len(digits) == 12 and digits.startswith("255"):
+        return digits
+
+    return None
+
+
+def _queue_dispute_resolution_sms(fulfillment_id, outcome):
+    try:
+        fulfillment = SellerFulfillment.objects.select_related(
+            "order",
+            "order__user",
+            "seller",
+            "seller__user",
+        ).get(pk=fulfillment_id)
+
+        buyer = fulfillment.order.user
+        seller_user = fulfillment.seller.user
+
+        if outcome == FulfillmentDispute.RESOLUTION_RELEASE:
+            buyer_message = (
+                f"Exxabay: Malalamiko yako kuhusu oda "
+                f"#{fulfillment.order_id} yamepitiwa na kutatuliwa. "
+                "Uamuzi ni kuruhusu malipo ya muuzaji kuendelea "
+                "katika mchakato wa malipo wa Exxabay."
+            )
+            seller_message = (
+                f"Exxabay: Malalamiko kuhusu oda "
+                f"#{fulfillment.order_id} yametatuliwa. "
+                "Uamuzi ni kuruhusu malipo yako kuendelea "
+                "katika mchakato wa malipo wa Exxabay."
+            )
+        else:
+            buyer_message = (
+                f"Exxabay: Ombi lako la kurejeshewa fedha kwa oda "
+                f"#{fulfillment.order_id} limeidhinishwa. "
+                "Uamuzi huu si uthibitisho kwamba fedha tayari "
+                "zimerudishwa. Tutakujulisha hatua inayofuata."
+            )
+            seller_message = (
+                f"Exxabay: Malalamiko kuhusu oda "
+                f"#{fulfillment.order_id} yameamuliwa kwa "
+                "kuidhinisha refund kwa mnunuzi. Malipo yako "
+                "yataendelea kuzuiwa wakati hatua za refund "
+                "zinashughulikiwa."
+            )
+
+        recipients = [
+            (
+                buyer,
+                "buyer",
+                buyer_message,
+            ),
+            (
+                seller_user,
+                "seller",
+                seller_message,
+            ),
+        ]
+
+        for recipient, role, message in recipients:
+            phone = _normalize_dispute_phone(
+                recipient.phone_number
+            )
+
+            if not phone:
+                logger.warning(
+                    "[SMS] Missing phone for dispute resolution. "
+                    "Fulfillment=%s Recipient=%s",
+                    fulfillment_id,
+                    role,
+                )
+                continue
+
+            create_sms_notification(
+                event_type=Notification.EVENT_DISPUTE_RESOLVED,
+                event_key=(
+                    f"fulfillment:{fulfillment_id}:"
+                    f"dispute_resolved:{outcome}:{role}"
+                ),
+                recipient=recipient,
+                phone_number=phone,
+                message=message,
+            )
+
+    except Exception:
+        logger.exception(
+            "[SMS] Could not queue dispute resolution notifications. "
+            "Fulfillment=%s",
+            fulfillment_id,
+        )
+
+
+@superuser_required
+@require_http_methods(["GET", "POST"])
+def review_fulfillment_dispute(request, dispute_id):
+
+    dispute = get_object_or_404(
+        FulfillmentDispute.objects.select_related(
+            "fulfillment",
+            "fulfillment__order",
+            "fulfillment__order__user",
+            "fulfillment__seller",
+            "fulfillment__seller__user",
+            "resolved_by",
+        ),
+        pk=dispute_id,
+    )
+
+    if request.method == "GET":
+        form = FulfillmentDisputeDecisionForm()
+
+        return render(
+            request,
+            "control_panel/fulfillment_dispute_review.html",
+            {
+                "dispute": dispute,
+                "form": form,
+            },
+        )
+
+    form = FulfillmentDisputeDecisionForm(request.POST)
+
+    if not form.is_valid():
+        return render(
+            request,
+            "control_panel/fulfillment_dispute_review.html",
+            {
+                "dispute": dispute,
+                "form": form,
+            },
+        )
+
+    decision = form.cleaned_data["decision"]
+    notes = form.cleaned_data["resolution_notes"].strip()
+
+    try:
+        with transaction.atomic():
+
+            # Lock seller first, matching the existing
+            # fulfillment and payout locking convention.
+            fulfillment_info = SellerFulfillment.objects.only(
+                "id",
+                "seller_id",
+            ).get(pk=dispute.fulfillment_id)
+
+            SellerProfile.objects.select_for_update().get(
+                pk=fulfillment_info.seller_id
+            )
+
+            # Lock the fulfillment next.
+            fulfillment = get_object_or_404(
+                SellerFulfillment.objects
+                .select_for_update()
+                .select_related(
+                    "order",
+                    "order__user",
+                    "seller",
+                    "seller__user",
+                ),
+                pk=dispute.fulfillment_id,
+            )
+
+            # Finally lock the dispute.
+            locked_dispute = get_object_or_404(
+                FulfillmentDispute.objects.select_for_update(),
+                pk=dispute_id,
+                fulfillment=fulfillment,
+            )
+
+            if (
+                fulfillment.dispute_status != "open"
+                or locked_dispute.resolved_at is not None
+                or locked_dispute.resolution_outcome
+            ):
+                messages.error(
+                    request,
+                    "This dispute has already been resolved "
+                    "or is no longer open.",
+                )
+                return redirect("control_panel:seller_payouts")
+
+            # Never bypass an existing payout reservation.
+            reservation_exists = (
+                SellerPayoutReservation.objects.filter(
+                    order_item__fulfillment=fulfillment,
+                ).exists()
+            )
+
+            if reservation_exists:
+                messages.error(
+                    request,
+                    "A payout reservation exists for this delivery. "
+                    "Investigate it before resolving the dispute.",
+                )
+                return redirect("control_panel:seller_payouts")
+
+            # Also block decisions if a payout is already in
+            # an active, successful, or refunded state.
+            active_payout_exists = SellerPayout.objects.filter(
+                order_items__fulfillment=fulfillment,
+                status__in=PAYOUT_BLOCKING_STATUSES,
+            ).exists()
+
+            if active_payout_exists:
+                messages.error(
+                    request,
+                    "A payout is already active or processed "
+                    "for this delivery. Investigate it first.",
+                )
+                return redirect("control_panel:seller_payouts")
+
+            locked_dispute.resolution_outcome = decision
+            locked_dispute.resolution_notes = notes
+            locked_dispute.resolved_by = request.user
+            locked_dispute.resolved_at = timezone.now()
+
+            locked_dispute.save(
+                update_fields=[
+                    "resolution_outcome",
+                    "resolution_notes",
+                    "resolved_by",
+                    "resolved_at",
+                    "updated_at",
+                ]
+            )
+
+            if decision == FulfillmentDispute.RESOLUTION_RELEASE:
+                fulfillment.dispute_status = "release"
+            else:
+                fulfillment.dispute_status = "refund"
+
+            fulfillment.save(
+                update_fields=[
+                    "dispute_status",
+                    "updated_at",
+                ]
+            )
+
+            # Queue notifications only after the decision commits.
+            transaction.on_commit(
+                lambda fid=fulfillment.pk, outcome=decision:
+                    _queue_dispute_resolution_sms(fid, outcome)
+            )
+
+    except SellerProfile.DoesNotExist:
+        messages.error(
+            request,
+            "The seller profile could not be found. "
+            "No decision was recorded.",
+        )
+        return redirect("control_panel:seller_payouts")
+
+    messages.success(
+        request,
+        "Dispute decision recorded successfully.",
+    )
+
+    return redirect("control_panel:seller_payouts")
 
 
 # This view:

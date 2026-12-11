@@ -11,12 +11,14 @@ class Notification(models.Model):
     EVENT_ORDER_SHIPPED = "order_shipped"
     EVENT_RECEIPT_CONFIRMED = "receipt_confirmed"
     EVENT_DISPUTE_OPENED = "dispute_opened"
+    EVENT_DISPUTE_RESOLVED = "dispute_resolved"
 
     EVENT_CHOICES = [
         (EVENT_PAYMENT_SUCCESS, "Payment Successful"),
         (EVENT_ORDER_SHIPPED, "Order Shipped"),
         (EVENT_RECEIPT_CONFIRMED, "Receipt Confirmed"),
         (EVENT_DISPUTE_OPENED, "Dispute Opened"),
+        (EVENT_DISPUTE_RESOLVED, "Dispute Resolved"),
     ]
 
     CHANNEL_SMS = "sms"

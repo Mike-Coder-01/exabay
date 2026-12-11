@@ -8,6 +8,7 @@ from datetime import timedelta
 from django.db import models
 from django.utils import timezone
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
+from django.conf import settings
 
 # Create your models here.
 class Order(models.Model):
@@ -311,6 +312,14 @@ class SellerFulfillment(models.Model):
 
 class FulfillmentDispute(models.Model):
 
+    RESOLUTION_RELEASE = "release"
+    RESOLUTION_REFUND = "refund"
+
+    RESOLUTION_CHOICES = [
+        (RESOLUTION_RELEASE, "Released to seller"),
+        (RESOLUTION_REFUND, "Refund approved"),
+    ]
+
     fulfillment = models.OneToOneField(
         "orders.SellerFulfillment",
         on_delete=models.PROTECT,
@@ -319,20 +328,32 @@ class FulfillmentDispute(models.Model):
 
     reason = models.TextField()
 
-    created_at = models.DateTimeField(
-        auto_now_add=True
+    resolution_outcome = models.CharField(
+        max_length=20,
+        choices=RESOLUTION_CHOICES,
+        blank=True,
     )
 
-    updated_at = models.DateTimeField(
-        auto_now=True
+    resolution_notes = models.TextField(blank=True)
+
+    resolved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="fulfillment_disputes_resolved",
     )
+
+    resolved_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
-        return (
-            f"Dispute for fulfillment "
-            f"#{self.fulfillment_id}"
-        )
-
+        return f"Dispute for fulfillment #{self.fulfillment_id}"
 
 class Payment(models.Model):
 

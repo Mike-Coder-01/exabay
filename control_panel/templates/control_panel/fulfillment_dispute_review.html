@@ -1,0 +1,142 @@
+{% extends 'main/base.html' %}
+{% load static %}
+{% load humanize %}
+
+{% block title %}Review Buyer Dispute | Exxabay{% endblock %}
+
+{% block content %}
+{% include 'partials/header_bar.html' %}
+<link rel="stylesheet" href="{% static 'css/payouts-dashboard.css' %}">
+
+<div class="pd">
+  <nav class="pd-nav" aria-label="Dispute review navigation">
+    <p class="pd-nav__title">Dispute Review</p>
+    <a href="{% url 'control_panel:seller_payouts' %}#open-disputes">
+      <i class="fa-solid fa-arrow-left" aria-hidden="true"></i>
+      Back to payouts
+    </a>
+    <div class="pd-nav__sep"></div>
+    <a href="{% url 'control_panel:dashboard' %}">
+      <i class="fa-solid fa-house" aria-hidden="true"></i>
+      Control panel
+    </a>
+  </nav>
+
+  <main class="pd-main">
+    <header class="pd-head">
+      <div>
+        <h1>Review buyer dispute</h1>
+        <p>Review the complaint and record your decision.</p>
+      </div>
+      <span class="pd-pill pd-pill--bad">
+        {{ dispute.fulfillment.dispute_status|title }}
+      </span>
+    </header>
+
+    {% for message in messages %}
+      <div class="pd-alert pd-alert--info" role="status">
+        <i class="fa-solid fa-circle-info" aria-hidden="true"></i>
+        <div><strong>{{ message }}</strong></div>
+      </div>
+    {% endfor %}
+
+    <section class="pd-panel" style="margin-bottom:24px;">
+      <div class="pd-panel__head">
+        <div>
+          <h3>Dispute information</h3>
+          <p>Details submitted by the buyer.</p>
+        </div>
+      </div>
+
+      <div style="padding:20px;">
+        <p><strong>Order number:</strong>
+          {{ dispute.fulfillment.order.order_number|default:dispute.fulfillment.order.id }}
+        </p>
+        <p><strong>Buyer:</strong>
+          {{ dispute.fulfillment.order.user.username }}
+        </p>
+        <p><strong>Seller:</strong>
+          {{ dispute.fulfillment.seller.business_name|default:dispute.fulfillment.seller.user.username }}
+        </p>
+        <p><strong>Reported:</strong>
+          {{ dispute.created_at|date:"d M Y, H:i" }}
+        </p>
+        <div style="margin-top:20px;">
+          <strong>Buyer's complaint</strong>
+          <div style="margin-top:8px;padding:16px;background:var(--pd-surface,#f5f7fb);border-radius:8px;white-space:pre-wrap;">{{ dispute.reason }}</div>
+        </div>
+      </div>
+    </section>
+
+    {% if dispute.resolved_at %}
+      <section class="pd-panel">
+        <div style="padding:20px;">
+          <h3>Decision already recorded</h3>
+          <p><strong>Decision:</strong> {{ dispute.get_resolution_outcome_display }}</p>
+          <p><strong>Reviewed by:</strong> {{ dispute.resolved_by.username|default:"—" }}</p>
+          <p><strong>Decision date:</strong> {{ dispute.resolved_at|date:"d M Y, H:i" }}</p>
+          <p><strong>Decision notes:</strong></p>
+          <div style="white-space:pre-wrap;">{{ dispute.resolution_notes }}</div>
+        </div>
+      </section>
+    {% elif dispute.fulfillment.dispute_status != "open" %}
+      <section class="pd-panel">
+        <div style="padding:20px;">
+          <h3>This dispute is no longer open.</h3>
+          <p>No further decision can be submitted.</p>
+        </div>
+      </section>
+    {% else %}
+      <section class="pd-panel">
+        <div class="pd-panel__head">
+          <div>
+            <h3>Record your decision</h3>
+            <p>This decision will be recorded under your admin account.</p>
+          </div>
+        </div>
+
+        <form method="post" style="padding:20px;">
+          {% csrf_token %}
+
+          {% if form.non_field_errors %}
+            <div class="pd-alert pd-alert--info">{{ form.non_field_errors }}</div>
+          {% endif %}
+
+          <div style="margin-bottom:24px;">
+            <label style="display:block;font-weight:600;margin-bottom:12px;">
+              Decision
+            </label>
+            {% for radio in form.decision %}
+              <div style="margin-bottom:12px;">
+                {{ radio.tag }}
+                <label for="{{ radio.id_for_label }}">{{ radio.choice_label }}</label>
+              </div>
+            {% endfor %}
+            {{ form.decision.errors }}
+          </div>
+
+          <div style="margin-bottom:24px;">
+            <label for="{{ form.resolution_notes.id_for_label }}"
+                   style="display:block;font-weight:600;margin-bottom:8px;">
+              Decision notes
+            </label>
+            {{ form.resolution_notes }}
+            <p style="margin-top:6px;color:#64748b;">
+              {{ form.resolution_notes.help_text }}
+            </p>
+            {{ form.resolution_notes.errors }}
+          </div>
+
+          <button type="submit" class="pd-button">
+            Submit decision
+          </button>
+          <a href="{% url 'control_panel:seller_payouts' %}#open-disputes"
+             style="margin-left:12px;">
+            Cancel
+          </a>
+        </form>
+      </section>
+    {% endif %}
+  </main>
+</div>
+{% endblock %}

@@ -201,3 +201,30 @@ class SellerPayoutResendDecisionForm(forms.Form):
             "placeholder": "Explain the decision and evidence reviewed.",
         }),
     )
+
+
+from orders.models import FulfillmentDispute
+
+
+class FulfillmentDisputeDecisionForm(forms.Form):
+
+    decision = forms.ChoiceField(
+        choices=FulfillmentDispute.RESOLUTION_CHOICES,
+        widget=forms.RadioSelect,
+        label="Decision",
+    )
+
+    resolution_notes = forms.CharField(
+        min_length=10,
+        max_length=5000,
+        widget=forms.Textarea(attrs={
+            "class": "form-control",
+            "rows": 5,
+            "placeholder": (
+                "Explain the evidence reviewed and why "
+                "you made this decision."
+            ),
+        }),
+        label="Decision notes",
+        help_text="A decision note of at least 10 characters is required.",
+    )

@@ -53,6 +53,7 @@ from django.db import transaction
 from django.shortcuts import get_object_or_404, redirect
 from django.views.decorators.http import require_POST
 from orders.models import SellerFulfillment
+from orders.models import FulfillmentDispute
 from django.db.models import Q
 from django.utils import timezone
 from decimal import Decimal
@@ -500,15 +501,31 @@ def seller_payouts(request):
     payout_page_number = request.GET.get("payout_page", 1)
     gateway_balance = None
 
-    token = generate_token()
-    if token:
-        balance_response = retrieve_account_balance(token)
-        if balance_response and balance_response.status_code == 200:
-            balance_payload = parse_response_json(balance_response)
-            if isinstance(balance_payload, list) and balance_payload:
-                gateway_balance = balance_payload[0]
-            elif isinstance(balance_payload, dict):
-                gateway_balance = balance_payload
+    # Read the AzamPay disbursement wallet balance.
+    # This GET request does not initiate a payout.
+    balance_token = generate_disbursement_token()
+
+    if balance_token:
+        balance_response = retrieve_azampay_account_balance(balance_token)
+
+        if balance_response is not None and balance_response.status_code == 200:
+            try:
+                balance_payload = balance_response.json()
+
+                if (
+                    isinstance(balance_payload, dict)
+                    and balance_payload.get("success") is True
+                ):
+                    raw_balance = balance_payload.get("data")
+                    balance_amount = Decimal(str(raw_balance).strip())
+
+                    if balance_amount.is_finite():
+                        gateway_balance = {
+                            "balance": balance_amount,
+                        }
+
+            except (ValueError, TypeError, InvalidOperation):
+                gateway_balance = None
 
     sellers_qs = (
         SellerProfile.objects
@@ -619,6 +636,16 @@ def seller_payouts(request):
         payout_summary["successful_payouts"] or 0
     )
 
+    open_disputes = FulfillmentDispute.objects.filter(
+        fulfillment__dispute_status="open"
+    ).select_related(
+        "fulfillment",
+        "fulfillment__order",
+        "fulfillment__order__user",
+        "fulfillment__seller",
+        "fulfillment__seller__user",
+    ).order_by("-created_at")
+
     return render(
         request,
         "control_panel/seller_payouts.html",
@@ -635,6 +662,7 @@ def seller_payouts(request):
 
             # NEW: Available to seller_payouts.html
             "pending_resolutions": pending_resolutions,
+            "open_disputes": open_disputes,
         },
     )
 
@@ -902,6 +930,7 @@ from control_panel.models import SellerPayout
 from control_panel.services.azampay_payouts import (
     generate_disbursement_token,
     query_payout_status,
+    retrieve_account_balance as retrieve_azampay_account_balance,
 )
 
 logger = logging.getLogger(__name__)

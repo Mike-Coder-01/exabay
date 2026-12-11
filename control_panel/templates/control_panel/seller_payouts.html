@@ -541,6 +541,58 @@
     })();
   </script>
 
+
+  <!-- Open Buyer Disputes -->
+  <section class="pd-panel" id="open-disputes" style="margin-top:24px;">
+    <div class="pd-panel__head">
+      <div>
+        <h3>Open Buyer Disputes</h3>
+        <p>Review buyer complaints before releasing seller funds.</p>
+      </div>
+      <span class="pd-pill pd-pill--bad">{{ open_disputes.count }} Open</span>
+    </div>
+
+    {% if open_disputes %}
+      <div style="overflow-x:auto;">
+        <table class="pd-table">
+          <thead>
+            <tr>
+              <th>Order</th>
+              <th>Seller</th>
+              <th>Buyer</th>
+              <th>Dispute Reason</th>
+              <th>Reported</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for dispute in open_disputes %}
+              <tr>
+                <td>
+                  {{ dispute.fulfillment.order.order_number|default:dispute.fulfillment.order.id }}
+                </td>
+                <td>
+                  {{ dispute.fulfillment.seller.business_name|default:dispute.fulfillment.seller.user.username }}
+                </td>
+                <td>
+                  {{ dispute.fulfillment.order.user.username }}
+                </td>
+                <td style="white-space:normal;min-width:250px;max-width:450px;">
+                  {{ dispute.reason }}
+                </td>
+                <td>{{ dispute.created_at|date:"d M Y, H:i" }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% else %}
+      <div class="pd-empty">
+        <h3>No open buyer disputes</h3>
+        <p>There are currently no buyer complaints awaiting review.</p>
+      </div>
+    {% endif %}
+  </section>
+
   {% include 'partials/footer.html' %}
   <script src="{% static 'js/scripts.js' %}"></script>
 

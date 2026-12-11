@@ -10,6 +10,7 @@ from django.utils import timezone
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
 from django.conf import settings
 
+
 # Create your models here.
 class Order(models.Model):
     STATUS_CHOICES = [
@@ -355,6 +356,72 @@ class FulfillmentDispute(models.Model):
     def __str__(self):
         return f"Dispute for fulfillment #{self.fulfillment_id}"
 
+
+class BuyerRefund(models.Model):
+    STATUS_CHOICES = [
+        ("approved", "Refund Approved"),
+        ("submitting", "Transfer Submission Started"),
+        ("processing", "Refund Processing"),
+        ("refunded", "Refunded"),
+        ("failed", "Refund Failed"),
+        ("unknown", "Outcome Unknown"),
+    ]
+
+    NETWORK_CHOICES = [
+        ("mpesa", "Vodacom M-Pesa"),
+        ("tigo_pesa", "Yas"),
+        ("airtel_money", "Airtel Money"),
+        ("halopesa", "Halotel"),
+    ]
+
+    dispute = models.OneToOneField(
+        "orders.FulfillmentDispute",
+        on_delete=models.PROTECT,
+        related_name="buyer_refund",
+    )
+
+    phone_number = models.CharField(max_length=20)
+    network = models.CharField(max_length=30, choices=NETWORK_CHOICES)
+
+    approved_amount = models.DecimalField(max_digits=12, decimal_places=2)
+    fee_amount = models.DecimalField(max_digits=12, decimal_places=2)
+    net_amount = models.DecimalField(max_digits=12, decimal_places=2)
+
+    external_reference_id = models.CharField(
+        max_length=100,
+        unique=True,
+        default=uuid.uuid4,
+        editable=False,
+    )
+
+    provider_reference_id = models.CharField(max_length=100, blank=True)
+    provider_status = models.CharField(max_length=100, blank=True)
+
+    status = models.CharField(
+        max_length=20,
+        choices=STATUS_CHOICES,
+        default="approved",
+    )
+
+    processed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="buyer_refunds_processed",
+    )
+
+    processed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    recipient_name = models.CharField(max_length=255, blank=True)
+    gateway_response = models.JSONField(default=dict, blank=True)
+
+    def __str__(self):
+        return f"Buyer refund #{self.pk} - {self.net_amount} TZS"
+
+    
 class Payment(models.Model):
 
     PAYMENT_METHODS = [

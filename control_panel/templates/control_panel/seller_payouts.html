@@ -562,6 +562,7 @@
               <th>Buyer</th>
               <th>Dispute Reason</th>
               <th>Reported</th>
+              <th>Action</th>
             </tr>
           </thead>
           <tbody>
@@ -580,6 +581,11 @@
                   {{ dispute.reason }}
                 </td>
                 <td>{{ dispute.created_at|date:"d M Y, H:i" }}</td>
+                <td>
+                  <a href="{% url 'control_panel:review_fulfillment_dispute' dispute.id %}">
+                    Review Dispute
+                  </a>
+                </td>
               </tr>
             {% endfor %}
           </tbody>

@@ -677,3 +677,28 @@ class SellerPayoutAttempt(models.Model):
             f"Payout attempt #{self.pk} "
             f"for payout #{self.payout_id}"
         )
+
+class BuyerRefundCallbackRateLimit(models.Model):
+    ip_hash = models.CharField(max_length=64)
+    window_start = models.DateTimeField()
+    request_count = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["ip_hash", "window_start"],
+                name="uniq_buyer_refund_callback_ip_window",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["window_start"],
+                name="buyer_refund_rate_window_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return (
+            f"Buyer refund callback rate limit "
+            f"({self.window_start})"
+        )

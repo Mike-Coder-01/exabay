@@ -7,6 +7,7 @@ app_name = "control_panel"
 urlpatterns = [
     path("admin-panel/", views.admin_dashboard, name="dashboard"),
     path("admin-panel/payouts/disputes/<int:dispute_id>/", views.review_fulfillment_dispute, name="review_fulfillment_dispute"),
+    path("admin-panel/payouts/disputes/<int:dispute_id>/buyer-refund/", views.create_buyer_refund, name="create_buyer_refund"),
     path("admin-panel/payouts/", views.seller_payouts, name="seller_payouts"),
     path("admin-panel/payouts/sellers/<int:seller_id>/preview/", views.preview_seller_payout, name="preview_seller_payout"),
     path("admin-panel/payouts/<int:payout_id>/confirm/", views.confirm_seller_payout, name="confirm_seller_payout"),
@@ -38,5 +39,11 @@ urlpatterns = [
         "seller-payout-attempts/<int:attempt_id>/execute-resend/",
         views.execute_seller_payout_resend,
         name="execute_seller_payout_resend",
+    ),
+
+    path(
+        "azampay/buyer-refund/callback/",
+        views.azampay_buyer_refund_callback,
+        name="azampay_buyer_refund_callback",
     ),
 ]

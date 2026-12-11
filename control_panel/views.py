@@ -18,7 +18,9 @@ from .forms import (
     ContactUserForm,
     SellerRejectionForm,
     FulfillmentDisputeDecisionForm,
+    BuyerRefundForm,
 )
+from orders.models import BuyerRefund
 from .models import (
     AdminNotification,
     SellerPayout,
@@ -40,6 +42,12 @@ from control_panel.services.payout_reconciliation import (
 )
 from control_panel.services.azampay_payout_callbacks import (
     verify_disbursement_callback,
+)
+from control_panel.services.azampay_buyer_refund_callbacks import (
+    verify_buyer_refund_callback,
+)
+from control_panel.services.buyer_refund_callback_rate_limit import (
+    allow_buyer_refund_callback,
 )
 from django.shortcuts import get_object_or_404, redirect, render
 from django.contrib import messages
@@ -947,6 +955,176 @@ def review_fulfillment_dispute(request, dispute_id):
     return redirect("control_panel:seller_payouts")
 
 
+
+@superuser_required
+@require_http_methods(["GET", "POST"])
+def create_buyer_refund(request, dispute_id):
+    dispute = get_object_or_404(
+        FulfillmentDispute.objects.select_related("fulfillment"),
+        pk=dispute_id,
+    )
+
+    def render_refund_page(form=None, refund=None, eligible_amount=None):
+        return render(
+            request,
+            "control_panel/buyer_refund_form.html",
+            {
+                "dispute": dispute,
+                "form": form,
+                "refund": refund,
+                "eligible_amount": eligible_amount,
+            },
+        )
+
+    # Read-only initial check.
+    if (
+        dispute.resolution_outcome != FulfillmentDispute.RESOLUTION_REFUND
+        or dispute.resolved_at is None
+        or dispute.fulfillment.dispute_status != "refund"
+    ):
+        messages.error(
+            request,
+            "A buyer refund can only be created after a refund decision.",
+        )
+        return redirect(
+            "control_panel:review_fulfillment_dispute",
+            dispute_id=dispute_id,
+        )
+
+    existing_refund = BuyerRefund.objects.filter(
+        dispute=dispute
+    ).first()
+
+    if existing_refund:
+        eligible_amount = sum(
+            (item.subtotal for item in dispute.fulfillment.items.all()),
+            Decimal("0.00"),
+        )
+        return render_refund_page(
+            refund=existing_refund,
+            eligible_amount=eligible_amount,
+        )
+
+    if request.method == "GET":
+        eligible_amount = sum(
+            (item.subtotal for item in dispute.fulfillment.items.all()),
+            Decimal("0.00"),
+        )
+        return render_refund_page(
+            form=BuyerRefundForm(),
+            eligible_amount=eligible_amount,
+        )
+
+    form = BuyerRefundForm(request.POST)
+
+    if not form.is_valid():
+        eligible_amount = sum(
+            (item.subtotal for item in dispute.fulfillment.items.all()),
+            Decimal("0.00"),
+        )
+        return render_refund_page(
+            form=form,
+            eligible_amount=eligible_amount,
+        )
+
+    try:
+        from control_panel.services.buyer_refunds import calculate_buyer_refund
+
+        amount, fee, net = calculate_buyer_refund(
+            form.cleaned_data["approved_amount"]
+        )
+
+        with transaction.atomic():
+            # Lock seller first.
+            fulfillment_info = SellerFulfillment.objects.only(
+                "id",
+                "seller_id",
+            ).get(pk=dispute.fulfillment_id)
+
+            SellerProfile.objects.select_for_update().get(
+                pk=fulfillment_info.seller_id
+            )
+
+            # Lock fulfillment next.
+            fulfillment = (
+                SellerFulfillment.objects
+                .select_for_update()
+                .get(pk=dispute.fulfillment_id)
+            )
+
+            # Lock dispute last.
+            locked_dispute = (
+                FulfillmentDispute.objects
+                .select_for_update()
+                .get(
+                    pk=dispute_id,
+                    fulfillment=fulfillment,
+                )
+            )
+
+            if (
+                locked_dispute.resolution_outcome
+                != FulfillmentDispute.RESOLUTION_REFUND
+                or locked_dispute.resolved_at is None
+                or fulfillment.dispute_status != "refund"
+            ):
+                raise ValueError(
+                    "The dispute is no longer eligible for a refund."
+                )
+
+            if BuyerRefund.objects.filter(
+                dispute=locked_dispute
+            ).exists():
+                raise ValueError(
+                    "A refund record already exists for this dispute."
+                )
+
+            # Calculate the limit while the fulfillment is locked.
+            eligible_amount = sum(
+                (item.subtotal for item in fulfillment.items.all()),
+                Decimal("0.00"),
+            )
+
+            if amount > eligible_amount:
+                raise ValueError(
+                    "The refund cannot exceed the eligible item subtotal."
+                )
+
+            BuyerRefund.objects.create(
+                dispute=locked_dispute,
+                phone_number=form.cleaned_data["phone_number"],
+                network=form.cleaned_data["network"],
+                approved_amount=amount,
+                fee_amount=fee,
+                net_amount=net,
+            )
+
+    except SellerProfile.DoesNotExist:
+        messages.error(
+            request,
+            "The seller profile could not be found. No refund record was created.",
+        )
+        return redirect(
+            "control_panel:review_fulfillment_dispute",
+            dispute_id=dispute_id,
+        )
+
+    except ValueError as exc:
+        messages.error(request, str(exc))
+        return redirect(
+            "control_panel:create_buyer_refund",
+            dispute_id=dispute_id,
+        )
+
+    messages.success(
+        request,
+        "Buyer refund record created. No money has been transferred.",
+    )
+    return redirect(
+        "control_panel:create_buyer_refund",
+        dispute_id=dispute_id,
+    )
+
 # This view:
 # - Requires the seller to be logged in.
 # - Accepts only POST requests.
@@ -1359,6 +1537,108 @@ def azampay_disbursement_callback(request):
         },
         status=200,
     )
+
+
+@csrf_exempt
+@require_POST
+def azampay_buyer_refund_callback(request):
+    """
+    Receive and independently verify AzamPay buyer-refund callbacks.
+    """
+
+    if not allow_buyer_refund_callback(request):
+        return JsonResponse(
+            {"error": "Too many callback requests"},
+            status=429,
+        )
+
+    if len(request.body) > MAX_CALLBACK_BYTES:
+        return JsonResponse(
+            {"error": "Payload too large"},
+            status=413,
+        )
+
+    try:
+        payload = json.loads(request.body)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return JsonResponse(
+            {"error": "Invalid JSON payload"},
+            status=400,
+        )
+
+    if not isinstance(payload, dict):
+        return JsonResponse(
+            {"error": "Expected a JSON object"},
+            status=400,
+        )
+
+    reference = payload.get("initiatorReferenceId")
+    pg_reference = payload.get("pgReferenceId")
+    operator = payload.get("operator")
+
+    if not all(
+        isinstance(value, str) and value.strip()
+        for value in (reference, pg_reference, operator)
+    ):
+        return JsonResponse(
+            {"error": "Missing transaction identifiers"},
+            status=400,
+        )
+
+    payload["initiatorReferenceId"] = reference.strip()
+    payload["pgReferenceId"] = pg_reference.strip()
+    payload["operator"] = operator.strip()
+
+    if "amount" in payload:
+        try:
+            parse_positive_amount(payload["amount"])
+        except (ValueError, InvalidOperation, TypeError):
+            return JsonResponse(
+                {"error": "Invalid callback amount"},
+                status=400,
+            )
+
+    logger.info(
+        "AzamPay buyer-refund callback received: "
+        "reference=%s pg_reference=%s",
+        payload["initiatorReferenceId"],
+        payload["pgReferenceId"],
+    )
+
+    try:
+        result = verify_buyer_refund_callback(payload)
+
+    except ValueError as exc:
+        logger.warning(
+            "Buyer-refund callback verification rejected: "
+            "reference=%s error=%s",
+            payload["initiatorReferenceId"],
+            exc,
+        )
+        return JsonResponse(
+            {"error": "Transaction verification mismatch"},
+            status=400,
+        )
+
+    except Exception:
+        logger.exception(
+            "Buyer-refund callback processing unavailable: "
+            "reference=%s",
+            payload["initiatorReferenceId"],
+        )
+        return JsonResponse(
+            {"error": "Verification temporarily unavailable"},
+            status=503,
+        )
+
+    return JsonResponse(
+        {
+            "message": "Buyer refund callback processed",
+            "status": result,
+        },
+        status=200,
+    )
+
 
 import logging
 import time

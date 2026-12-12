@@ -301,3 +301,76 @@ select.pd-input { padding-right: 28px; }
 }
 .pd .pd-fields label:has(> input:checked) { border-color: #0fa397; background: #eaf6f5; }
 .pd .pd-fields input[type=radio], .pd .pd-fields input[type=checkbox] { accent-color: #0fa397; width: 18px; height: 18px; margin: 0; }
+
+/* ---------- Payout resolution forms ---------- */
+.pd .pd-fields input:not([type=checkbox]):not([type=radio]):not([type=hidden]),
+.pd .pd-fields select,
+.pd .pd-fields textarea {
+  display: block;
+  width: 100%;
+  min-height: 42px;
+  padding: 9px 12px;
+  margin: 0;
+  border: 1px solid #cfd8e6;
+  border-radius: 8px;
+  background: #fff;
+  font: inherit;
+  color: #1f2937;
+  box-shadow: none;
+}
+
+.pd .pd-fields textarea { min-height: 120px; resize: vertical; }
+.pd .pd-fields select { appearance: auto; cursor: pointer; }
+
+.pd .pd-fields input:focus,
+.pd .pd-fields select:focus,
+.pd .pd-fields textarea:focus {
+  outline: 3px solid rgba(15,163,151,.35);
+  outline-offset: 1px;
+  border-color: #0fa397;
+}
+
+.pd .pd-field-row > label {
+  display: block;
+  margin: 0 0 6px;
+  font-weight: 700;
+  font-size: .9rem;
+}
+
+.pd .pd-fields ul,
+.pd .pd-fields [role=radiogroup],
+.pd .pd-fields div[id^=id_] {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.pd .pd-fields ul { display: grid; gap: 8px; }
+.pd .pd-fields li { margin: 0; }
+
+.pd .pd-fields label:has(> input[type=radio]),
+.pd .pd-fields label:has(> input[type=checkbox]) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  border: 1px solid #cfd8e6;
+  border-radius: 8px;
+  background: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.pd .pd-fields label:has(> input:checked) {
+  border-color: #0fa397;
+  background: #eaf6f5;
+}
+
+.pd .pd-fields input[type=radio],
+.pd .pd-fields input[type=checkbox] {
+  accent-color: #0fa397;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}

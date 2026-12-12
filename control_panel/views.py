@@ -957,6 +957,60 @@ def review_fulfillment_dispute(request, dispute_id):
 
 
 @superuser_required
+@require_POST
+def process_buyer_refund_view(request, refund_id):
+    refund = get_object_or_404(
+        BuyerRefund.objects.select_related("dispute"),
+        pk=refund_id,
+    )
+
+    if refund.status != "approved":
+        messages.warning(
+            request,
+            "This refund is no longer awaiting submission. "
+            "No new transfer was initiated.",
+        )
+        return redirect(
+            "control_panel:create_buyer_refund",
+            dispute_id=refund.dispute_id,
+        )
+
+    from control_panel.services.buyer_refunds import process_buyer_refund
+
+    accepted = process_buyer_refund(refund.pk, request.user)
+    refund.refresh_from_db()
+
+    if accepted and refund.status == "processing":
+        messages.success(
+            request,
+            "Refund submitted to AzamPay successfully. "
+            "Awaiting provider confirmation.",
+        )
+    elif refund.status == "approved":
+        messages.error(
+            request,
+            "Refund was not submitted. It remains approved. "
+            "Check the error before trying again.",
+        )
+    elif refund.status in ("submitting", "unknown"):
+        messages.warning(
+            request,
+            "The transfer outcome is uncertain. Do not retry. "
+            "Reconcile the refund with AzamPay first.",
+        )
+    else:
+        messages.warning(
+            request,
+            f"Refund status: {refund.get_status_display()}.",
+        )
+
+    return redirect(
+        "control_panel:create_buyer_refund",
+        dispute_id=refund.dispute_id,
+    )
+
+
+@superuser_required
 @require_http_methods(["GET", "POST"])
 def create_buyer_refund(request, dispute_id):
     dispute = get_object_or_404(

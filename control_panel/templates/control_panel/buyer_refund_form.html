@@ -63,7 +63,31 @@
           <p><strong>Buyer receives:</strong>
             TZS {{ refund.net_amount|floatformat:0|intcomma }}
           </p>
-          <p>No transfer has been initiated from this page.</p>
+          {% if refund.status == "approved" %}
+            <div style="margin-top:24px;">
+              <p>
+                The refund is approved and ready for submission.
+                Confirm the recipient details before proceeding.
+              </p>
+
+              <form method="post"
+                    action="{% url 'control_panel:process_buyer_refund' refund.id %}"
+                    onsubmit="return confirm('Submit this refund to AzamPay?' );">
+                {% csrf_token %}
+                <button type="submit" class="pd-btn pd-btn--primary">
+                  Process Refund
+                </button>
+              </form>
+            </div>
+          {% elif refund.status == "processing" %}
+            <p>Transfer submitted. Awaiting AzamPay confirmation.</p>
+          {% elif refund.status == "submitting" or refund.status == "unknown" %}
+            <p>Transfer outcome requires investigation. Do not submit this refund again.</p>
+          {% elif refund.status == "refunded" %}
+            <p>Refund completed successfully.</p>
+          {% elif refund.status == "failed" %}
+            <p>Refund marked as failed. Verify the provider outcome before considering further action.</p>
+          {% endif %}
         </div>
       </section>
     {% else %}

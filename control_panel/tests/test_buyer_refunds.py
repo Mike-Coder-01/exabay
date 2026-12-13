@@ -19,6 +19,7 @@ from orders.models import (
     SellerFulfillment,
     FulfillmentDispute,
     BuyerRefund,
+    BuyerRefundRecoveryAudit,
 )
 from control_panel.services.buyer_refunds import (
     calculate_buyer_refund,
@@ -524,6 +525,140 @@ class BuyerRefundServiceTests(TestCase):
 
         self.refund.refresh_from_db()
         self.assertEqual(self.refund.status, "approved")
+
+
+    # --------------------------------------------------
+    # VERIFIED BUYER REFUND RECOVERY TESTS
+    # --------------------------------------------------
+
+    def test_verified_azampay_reference_rejection_can_be_recovered(self):
+        old_reference = self.refund.external_reference_id
+        rejection = {
+            "status": None,
+            "message": (
+                "The field ExternalReferenceId must be a string "
+                "with a maximum length of 30."
+            ),
+            "success": False,
+            "statusCode": 400,
+            "pgReferenceId": None,
+        }
+
+        BuyerRefund.objects.filter(pk=self.refund.pk).update(
+            status="unknown",
+            provider_status="unknown",
+            gateway_response=rejection,
+        )
+
+        self.client.force_login(self.admin)
+
+        with patch(
+            "control_panel.services.buyer_refunds.create_mobile_money_payout"
+        ) as mock_transfer:
+            response = self.client.post(
+                reverse(
+                    "control_panel:recover_buyer_refund",
+                    args=[self.refund.pk],
+                )
+            )
+
+        self.assertEqual(response.status_code, 302)
+        mock_transfer.assert_not_called()
+
+        self.refund.refresh_from_db()
+        audit = BuyerRefundRecoveryAudit.objects.get(refund=self.refund)
+
+        self.assertEqual(self.refund.status, "failed")
+        self.assertEqual(self.refund.provider_status, "failed")
+        self.assertEqual(len(self.refund.external_reference_id), 30)
+        self.assertTrue(self.refund.external_reference_id.startswith("BR"))
+        self.assertNotEqual(self.refund.external_reference_id, old_reference)
+
+        self.assertEqual(audit.previous_external_reference, old_reference)
+        self.assertEqual(audit.original_gateway_response, rejection)
+        self.assertEqual(audit.recovered_by, self.admin)
+
+    def test_recovery_rejects_different_gateway_error(self):
+        BuyerRefund.objects.filter(pk=self.refund.pk).update(
+            status="unknown",
+            gateway_response={
+                "success": False,
+                "statusCode": 400,
+                "message": "Transfer rejected",
+                "pgReferenceId": None,
+            },
+        )
+        old_reference = self.refund.external_reference_id
+        self.client.force_login(self.admin)
+
+        response = self.client.post(
+            reverse(
+                "control_panel:recover_buyer_refund",
+                args=[self.refund.pk],
+            )
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.refund.refresh_from_db()
+        self.assertEqual(self.refund.status, "unknown")
+        self.assertEqual(self.refund.external_reference_id, old_reference)
+        self.assertFalse(
+            BuyerRefundRecoveryAudit.objects.filter(
+                refund=self.refund
+            ).exists()
+        )
+
+    def test_recovery_rejects_refund_with_provider_reference(self):
+        BuyerRefund.objects.filter(pk=self.refund.pk).update(
+            status="unknown",
+            provider_reference_id="PG-EXISTING-REFERENCE",
+            gateway_response={
+                "success": False,
+                "statusCode": 400,
+                "message": (
+                    "The field ExternalReferenceId must be a string "
+                    "with a maximum length of 30."
+                ),
+                "pgReferenceId": None,
+            },
+        )
+        self.client.force_login(self.admin)
+
+        response = self.client.post(
+            reverse(
+                "control_panel:recover_buyer_refund",
+                args=[self.refund.pk],
+            )
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.refund.refresh_from_db()
+        self.assertEqual(self.refund.status, "unknown")
+        self.assertFalse(
+            BuyerRefundRecoveryAudit.objects.filter(
+                refund=self.refund
+            ).exists()
+        )
+
+    def test_ordinary_failed_refund_cannot_be_retried(self):
+        self.refund.status = "failed"
+        self.refund.save(update_fields=["status"])
+
+        with patch(
+            "control_panel.services.buyer_refunds.create_mobile_money_payout"
+        ) as mock_transfer:
+            result = process_buyer_refund(self.refund.pk, self.admin)
+
+        self.assertFalse(result)
+        mock_transfer.assert_not_called()
+
+        self.refund.refresh_from_db()
+        self.assertEqual(self.refund.status, "failed")
+        self.assertFalse(
+            BuyerRefundRecoveryAudit.objects.filter(
+                refund=self.refund
+            ).exists()
+        )
 
     # --------------------------------------------------
     # BUYER REFUND VIEW TESTS
@@ -1078,6 +1213,65 @@ class BuyerRefundServiceTests(TestCase):
         self.refund.refresh_from_db()
         self.assertEqual(self.refund.status, "processing")
         self.assertEqual(self.refund.network, "airtel_money")
+
+    @override_settings(**TEST_AZAMPAY_SETTINGS)
+    def test_recovered_refund_authorization_is_consumed_only_once(self):
+        from orders.models import BuyerRefundRecoveryAudit
+
+        self.refund.status = "failed"
+        self.refund.gateway_response = {}
+        self.refund.save(update_fields=["status", "gateway_response"])
+
+        audit = BuyerRefundRecoveryAudit.objects.create(
+            refund=self.refund,
+            previous_external_reference="OLD-REFERENCE",
+            original_gateway_response={
+                "success": False,
+                "statusCode": 400,
+            },
+            recovered_by=self.admin,
+        )
+
+        rejected_response = Mock(status_code=400)
+        rejected_response.json.return_value = {
+            "success": False,
+            "message": "Transfer rejected",
+        }
+
+        with (
+            patch(
+                "control_panel.services.buyer_refunds.generate_disbursement_token",
+                return_value="fake-token",
+            ),
+            patch(
+                "control_panel.services.buyer_refunds.generate_disbursement_checksum",
+                return_value="fake-checksum",
+            ),
+            patch(
+                "control_panel.services.buyer_refunds.lookup_seller_name",
+                return_value=Mock(status_code=200),
+            ),
+            patch(
+                "control_panel.services.buyer_refunds.validate_payout_account_lookup",
+                return_value=self.successful_lookup_recipient(),
+            ),
+            patch(
+                "control_panel.services.buyer_refunds.create_mobile_money_payout",
+                return_value=rejected_response,
+            ) as mock_transfer,
+        ):
+            first_result = process_buyer_refund(self.refund.pk, self.admin)
+            second_result = process_buyer_refund(self.refund.pk, self.admin)
+
+        self.assertFalse(first_result)
+        self.assertFalse(second_result)
+        mock_transfer.assert_called_once()
+
+        audit.refresh_from_db()
+        self.refund.refresh_from_db()
+
+        self.assertIsNotNone(audit.consumed_at)
+        self.assertEqual(self.refund.status, "failed")
 
 class BuyerRefundCallbackRateLimitTests(TestCase):
 

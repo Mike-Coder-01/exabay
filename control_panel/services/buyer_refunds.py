@@ -6,7 +6,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from orders.models import BuyerRefund
+from orders.models import BuyerRefund, BuyerRefundRecoveryAudit
 from control_panel.services.azampay_payouts import (
     generate_disbursement_token,
     generate_disbursement_checksum,
@@ -48,9 +48,18 @@ def process_buyer_refund(refund_id, admin_user):
     try:
         refund = BuyerRefund.objects.get(pk=refund_id)
 
-        if refund.status != "approved":
+        is_recovered_refund = (
+            refund.status == "failed"
+            and BuyerRefundRecoveryAudit.objects.filter(
+                refund_id=refund.pk,
+                consumed_at__isnull=True,
+            ).exists()
+        )
+
+        if refund.status != "approved" and not is_recovered_refund:
             raise ValueError(
-                "Only approved refunds can be submitted."
+                "Only approved or specifically recovered refunds "
+                "can be submitted."
             )
 
         # Capture the details used for preflight. They are checked
@@ -142,7 +151,25 @@ def process_buyer_refund(refund_id, admin_user):
                 .get(pk=refund_id)
             )
 
-            if locked_refund.status != "approved":
+            recovery_audit = None
+
+            if locked_refund.status == "failed":
+                recovery_audit = (
+                    BuyerRefundRecoveryAudit.objects
+                    .select_for_update()
+                    .filter(
+                        refund_id=locked_refund.pk,
+                        consumed_at__isnull=True,
+                    )
+                    .first()
+                )
+
+            is_recovered_refund = recovery_audit is not None
+
+            if (
+                locked_refund.status != "approved"
+                and not is_recovered_refund
+            ):
                 return False
 
             current_values = {
@@ -162,6 +189,10 @@ def process_buyer_refund(refund_id, admin_user):
                     refund_id,
                 )
                 return False
+
+            if recovery_audit is not None:
+                recovery_audit.consumed_at = timezone.now()
+                recovery_audit.save(update_fields=["consumed_at"])
 
             locked_refund.status = "submitting"
             locked_refund.processed_by = admin_user

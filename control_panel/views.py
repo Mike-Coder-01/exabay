@@ -20,7 +20,7 @@ from .forms import (
     FulfillmentDisputeDecisionForm,
     BuyerRefundForm,
 )
-from orders.models import BuyerRefund
+from orders.models import BuyerRefund, BuyerRefundRecoveryAudit, generate_buyer_refund_reference
 from .models import (
     AdminNotification,
     SellerPayout,
@@ -958,16 +958,116 @@ def review_fulfillment_dispute(request, dispute_id):
 
 @superuser_required
 @require_POST
+def recover_buyer_refund_view(request, refund_id):
+    refund = get_object_or_404(BuyerRefund, pk=refund_id)
+
+    rejection_message = (
+        "The field ExternalReferenceId must be a string "
+        "with a maximum length of 30."
+    )
+
+    try:
+        with transaction.atomic():
+            locked = (
+                BuyerRefund.objects
+                .select_for_update()
+                .get(pk=refund_id)
+            )
+
+            payload = locked.gateway_response
+            if not isinstance(payload, dict):
+                payload = {}
+
+            valid_rejection = (
+                locked.status == "unknown"
+                and not locked.provider_reference_id
+                and payload.get("statusCode") == 400
+                and payload.get("success") is False
+                and payload.get("message") == rejection_message
+                and payload.get("pgReferenceId") in (None, "")
+                and not BuyerRefundRecoveryAudit.objects.filter(
+                    refund_id=locked.pk
+                ).exists()
+            )
+
+            if not valid_rejection:
+                messages.error(
+                    request,
+                    "This refund does not meet the strict recovery "
+                    "conditions. No changes were made.",
+                )
+                return redirect(
+                    "control_panel:create_buyer_refund",
+                    dispute_id=locked.dispute_id,
+                )
+
+            BuyerRefundRecoveryAudit.objects.create(
+                refund=locked,
+                previous_external_reference=(
+                    locked.external_reference_id
+                ),
+                original_gateway_response=payload.copy(),
+                recovered_by=request.user,
+            )
+
+            locked.external_reference_id = (
+                generate_buyer_refund_reference()
+            )
+            locked.status = "failed"
+            locked.provider_status = "failed"
+            locked.save(update_fields=[
+                "external_reference_id",
+                "status",
+                "provider_status",
+                "updated_at",
+            ])
+
+    except Exception:
+        logger.exception(
+            "Buyer refund recovery failed for refund %s",
+            refund_id,
+        )
+        messages.error(
+            request,
+            "Recovery could not be completed. No transfer was initiated.",
+        )
+        return redirect(
+            "control_panel:create_buyer_refund",
+            dispute_id=refund.dispute_id,
+        )
+
+    messages.success(
+        request,
+        "The verified rejection was recorded. A fresh reference "
+        "was generated. No money was sent. Review the refund before "
+        "submitting it.",
+    )
+    return redirect(
+        "control_panel:create_buyer_refund",
+        dispute_id=refund.dispute_id,
+    )
+
+
+@superuser_required
+@require_POST
 def process_buyer_refund_view(request, refund_id):
     refund = get_object_or_404(
         BuyerRefund.objects.select_related("dispute"),
         pk=refund_id,
     )
 
-    if refund.status != "approved":
+    recovered_refund = (
+        refund.status == "failed"
+        and BuyerRefundRecoveryAudit.objects.filter(
+            refund_id=refund.pk,
+            consumed_at__isnull=True,
+        ).exists()
+    )
+
+    if refund.status != "approved" and not recovered_refund:
         messages.warning(
             request,
-            "This refund is no longer awaiting submission. "
+            "This refund is not eligible for submission. "
             "No new transfer was initiated.",
         )
         return redirect(

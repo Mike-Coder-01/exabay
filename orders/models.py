@@ -425,6 +425,23 @@ class BuyerRefund(models.Model):
     def __str__(self):
         return f"Buyer refund #{self.pk} - {self.net_amount} TZS"
 
+class BuyerRefundRecoveryAudit(models.Model):
+    refund = models.OneToOneField(
+        BuyerRefund,
+        on_delete=models.PROTECT,
+        related_name="recovery_audit",
+    )
+    previous_external_reference = models.CharField(max_length=100)
+    original_gateway_response = models.JSONField(default=dict)
+    recovered_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+    )
+    recovered_at = models.DateTimeField(auto_now_add=True)
+    consumed_at = models.DateTimeField(null=True, blank=True)
+
+    def __str__(self):
+        return f"Recovery audit for buyer refund #{self.refund_id}"
     
 class Payment(models.Model):
 

@@ -9,6 +9,11 @@ urlpatterns = [
     path("admin-panel/payouts/disputes/<int:dispute_id>/", views.review_fulfillment_dispute, name="review_fulfillment_dispute"),
     path("admin-panel/payouts/disputes/<int:dispute_id>/buyer-refund/", views.create_buyer_refund, name="create_buyer_refund"),
     path(
+        "admin-panel/buyer-refunds/<int:refund_id>/recover/",
+        views.recover_buyer_refund_view,
+        name="recover_buyer_refund",
+    ),
+    path(
         "admin-panel/buyer-refunds/<int:refund_id>/process/",
         views.process_buyer_refund_view,
         name="process_buyer_refund",

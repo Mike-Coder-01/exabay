@@ -81,12 +81,37 @@
             </div>
           {% elif refund.status == "processing" %}
             <p>Transfer submitted. Awaiting AzamPay confirmation.</p>
-          {% elif refund.status == "submitting" or refund.status == "unknown" %}
+          {% elif refund.status == "submitting" %}
             <p>Transfer outcome requires investigation. Do not submit this refund again.</p>
+          {% elif refund.status == "unknown" %}
+            <p>Transfer outcome requires investigation. Do not submit this refund again.</p>
+            {% if refund.gateway_response.statusCode == 400 and refund.gateway_response.success == False and refund.gateway_response.message == "The field ExternalReferenceId must be a string with a maximum length of 30." and not refund.provider_reference_id and not refund.recovery_audit %}
+              <form method="post"
+                    action="{% url 'control_panel:recover_buyer_refund' refund.id %}"
+                    style="margin-top:16px;"
+                    onsubmit="return confirm('Record this verified AzamPay rejection and generate a fresh reference? This will NOT send money.');">
+                {% csrf_token %}
+                <button type="submit" class="pd-btn pd-btn--primary">
+                  Recover Verified Rejection
+                </button>
+              </form>
+            {% endif %}
           {% elif refund.status == "refunded" %}
             <p>Refund completed successfully.</p>
           {% elif refund.status == "failed" %}
             <p>Refund marked as failed. Verify the provider outcome before considering further action.</p>
+            {% if refund.recovery_audit and not refund.recovery_audit.consumed_at %}
+              <p>The verified rejection has been audited and a fresh reference generated.</p>
+              <form method="post"
+                    action="{% url 'control_panel:process_buyer_refund' refund.id %}"
+                    style="margin-top:16px;"
+                    onsubmit="return confirm('Submit this recovered refund to AzamPay?');">
+                {% csrf_token %}
+                <button type="submit" class="pd-btn pd-btn--primary">
+                  Process Recovered Refund
+                </button>
+              </form>
+            {% endif %}
           {% endif %}
         </div>
       </section>

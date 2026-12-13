@@ -357,6 +357,10 @@ class FulfillmentDispute(models.Model):
         return f"Dispute for fulfillment #{self.fulfillment_id}"
 
 
+def generate_buyer_refund_reference():
+    return f"BR{uuid.uuid4().hex[:28]}"
+
+
 class BuyerRefund(models.Model):
     STATUS_CHOICES = [
         ("approved", "Refund Approved"),
@@ -390,7 +394,7 @@ class BuyerRefund(models.Model):
     external_reference_id = models.CharField(
         max_length=100,
         unique=True,
-        default=uuid.uuid4,
+        default=generate_buyer_refund_reference,
         editable=False,
     )
 

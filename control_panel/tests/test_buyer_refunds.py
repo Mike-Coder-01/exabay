@@ -44,6 +44,14 @@ TEST_AZAMPAY_SETTINGS = {
 
 
 class BuyerRefundServiceTests(TestCase):
+    def test_generated_external_reference_is_30_characters(self):
+        generator = BuyerRefund._meta.get_field("external_reference_id").default
+        reference = generator()
+        self.assertEqual(len(reference), 30)
+        self.assertTrue(reference.startswith("BR"))
+        self.assertNotEqual(reference, generator())
+
+
 
     def setUp(self):
         self.admin = User.objects.create_superuser(
@@ -447,7 +455,7 @@ class BuyerRefundServiceTests(TestCase):
         )
 
     @override_settings(**TEST_AZAMPAY_SETTINGS)
-    def test_gateway_rejection_becomes_unknown(self):
+    def test_gateway_rejection_becomes_failed(self):
         response = Mock(status_code=400)
         response.json.return_value = {
             "success": False,
@@ -484,8 +492,12 @@ class BuyerRefundServiceTests(TestCase):
         self.assertFalse(result)
 
         self.refund.refresh_from_db()
-        self.assertEqual(self.refund.status, "unknown")
-        self.assertEqual(self.refund.provider_status, "unknown")
+        self.assertEqual(self.refund.status, "failed")
+        self.assertEqual(self.refund.provider_status, "failed")
+        self.assertEqual(
+            self.refund.gateway_response["message"],
+            "Transfer rejected",
+        )
 
     @override_settings(**TEST_AZAMPAY_SETTINGS)
     def test_amount_mismatch_prevents_transfer(self):

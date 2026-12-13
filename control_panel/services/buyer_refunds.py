@@ -264,7 +264,19 @@ def process_buyer_refund(refund_id, admin_user):
                 payload["pgReferenceId"].strip()
             )
             locked_refund.provider_status = "accepted"
+
+        elif (
+            response is not None
+            and 400 <= response.status_code < 500
+            and payload.get("success") is False
+        ):
+            # Explicit client-side rejection: the provider did not
+            # accept the transfer request.
+            locked_refund.status = "failed"
+            locked_refund.provider_status = "failed"
+
         else:
+            # Ambiguous responses must not be automatically retried.
             locked_refund.status = "unknown"
             locked_refund.provider_status = "unknown"
 

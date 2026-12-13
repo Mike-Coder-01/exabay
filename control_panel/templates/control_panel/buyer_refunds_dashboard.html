@@ -1,0 +1,167 @@
+{% extends 'main/base.html' %}
+{% load static %}
+{% load humanize %}
+
+{% block title %}Buyer Refunds | Exxabay{% endblock %}
+
+{% block content %}
+{% include 'partials/header_bar.html' %}
+<link rel="stylesheet" href="{% static 'css/payouts-dashboard.css' %}">
+
+<div class="pd">
+  <nav class="pd-nav" aria-label="Refund navigation">
+    <p class="pd-nav__title">Buyer refunds</p>
+    <a href="{% url 'control_panel:buyer_refunds_dashboard' %}" class="is-active">
+      <i class="fa-solid fa-list" aria-hidden="true"></i> All refunds
+    </a>
+    <a href="{% url 'control_panel:seller_payouts' %}">
+      <i class="fa-solid fa-wallet" aria-hidden="true"></i> Seller payouts
+    </a>
+    <div class="pd-nav__sep"></div>
+    <a href="{% url 'control_panel:dashboard' %}">
+      <i class="fa-solid fa-arrow-left" aria-hidden="true"></i> Control panel
+    </a>
+  </nav>
+
+  <main class="pd-main">
+    <header class="pd-head">
+      <div>
+        <h1>Buyer refunds</h1>
+        <p>Review refunds and process approved transfers safely.</p>
+      </div>
+      <span class="pd-pill pd-pill--info">Admin only</span>
+    </header>
+
+    {% for message in messages %}
+      <div class="pd-alert pd-alert--info" role="status">
+        <strong>{{ message }}</strong>
+      </div>
+    {% endfor %}
+
+    <section class="pd-kpis" aria-label="Refund totals">
+      <div class="pd-kpi pd-kpi--navy">
+        <div class="pd-kpi__label">All refunds</div>
+        <div class="pd-kpi__value">{{ refund_counts.all }}</div>
+        <div class="pd-kpi__hint">Total records</div>
+      </div>
+      <div class="pd-kpi pd-kpi--warn">
+        <div class="pd-kpi__label">Approved</div>
+        <div class="pd-kpi__value">{{ refund_counts.approved }}</div>
+        <div class="pd-kpi__hint">Awaiting submission</div>
+      </div>
+      <div class="pd-kpi pd-kpi--teal">
+        <div class="pd-kpi__label">Processing</div>
+        <div class="pd-kpi__value">{{ refund_counts.processing }}</div>
+        <div class="pd-kpi__hint">Awaiting confirmation</div>
+      </div>
+      <div class="pd-kpi pd-kpi--warn">
+        <div class="pd-kpi__label">Failed / Unknown</div>
+        <div class="pd-kpi__value">{{ refund_counts.failed|add:refund_counts.unknown }}</div>
+        <div class="pd-kpi__hint">Requires review</div>
+      </div>
+    </section>
+
+    <section>
+      <div class="pd-section-title">
+        <h2>Refund records</h2>
+        <span>{{ refunds.paginator.count }} records</span>
+      </div>
+
+      <div class="pd-chips" role="group" aria-label="Filter refunds">
+        <a class="pd-chip {% if status_filter == 'all' %}is-active{% endif %}"
+           href="?status=all">
+          All ({{ refund_counts.all }})
+        </a>
+        {% for option in status_options %}
+          <a class="pd-chip {% if status_filter == option.value %}is-active{% endif %}"
+             href="?status={{ option.value }}">
+            {{ option.label }} ({{ option.count }})
+          </a>
+        {% endfor %}
+      </div>
+
+      <div class="pd-tablewrap">
+        <table class="pd-table">
+          <thead>
+            <tr>
+              <th>Refund / Order</th>
+              <th>Buyer</th>
+              <th>Recipient</th>
+              <th class="num">Approved</th>
+              <th class="num">Fee</th>
+              <th class="num">Net</th>
+              <th>Status</th>
+              <th>Recovery</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for refund in refunds %}
+              <tr>
+                <td>
+                  <strong>#{{ refund.id }}</strong><br>
+                  <small>
+                    Order {{ refund.dispute.fulfillment.order.order_number|default:refund.dispute.fulfillment.order.id }}
+                  </small>
+                </td>
+                <td>{{ refund.dispute.fulfillment.order.user.username }}</td>
+                <td>
+                  {{ refund.phone_number }}<br>
+                  <small>{{ refund.get_network_display }}</small>
+                </td>
+                <td class="num">Tsh {{ refund.approved_amount|floatformat:0|intcomma }}</td>
+                <td class="num">Tsh {{ refund.fee_amount|floatformat:0|intcomma }}</td>
+                <td class="num">Tsh {{ refund.net_amount|floatformat:0|intcomma }}</td>
+                <td>
+                  <span class="pd-pill pd-pill--info">
+                    {{ refund.get_status_display }}
+                  </span>
+                </td>
+                <td>
+                  {% if refund.recovery_audit %}
+                    {% if refund.recovery_audit.consumed_at %}
+                      Consumed
+                    {% else %}
+                      Authorized
+                    {% endif %}
+                  {% else %}
+                    —
+                  {% endif %}
+                </td>
+                <td>
+                  <a class="pd-btn pd-btn--sm"
+                     href="{% url 'control_panel:create_buyer_refund' refund.dispute_id %}">
+                    Review refund
+                  </a>
+                </td>
+              </tr>
+            {% empty %}
+              <tr>
+                <td colspan="9">No buyer refunds found for this filter.</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      {% if refunds.has_other_pages %}
+        <div class="pd-pager">
+          {% if refunds.has_previous %}
+            <a class="pd-btn pd-btn--sm"
+               href="?status={{ status_filter }}&page={{ refunds.previous_page_number }}">
+              Previous
+            </a>
+          {% endif %}
+          <span>Page {{ refunds.number }} of {{ refunds.paginator.num_pages }}</span>
+          {% if refunds.has_next %}
+            <a class="pd-btn pd-btn--sm"
+               href="?status={{ status_filter }}&page={{ refunds.next_page_number }}">
+              Next
+            </a>
+          {% endif %}
+        </div>
+      {% endif %}
+    </section>
+  </main>
+</div>
+{% endblock %}

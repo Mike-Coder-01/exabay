@@ -686,6 +686,63 @@ def seller_payouts(request):
     )
 
 
+
+@superuser_required
+@require_http_methods(["GET"])
+def buyer_refunds_dashboard(request):
+    status_filter = request.GET.get("status", "all")
+
+    valid_statuses = {
+        value for value, label in BuyerRefund.STATUS_CHOICES
+    }
+
+    refunds_qs = (
+        BuyerRefund.objects
+        .select_related(
+            "dispute",
+            "dispute__fulfillment",
+            "dispute__fulfillment__order",
+            "dispute__fulfillment__order__user",
+            "recovery_audit",
+        )
+        .order_by("-created_at")
+    )
+
+    if status_filter in valid_statuses:
+        refunds_qs = refunds_qs.filter(status=status_filter)
+    else:
+        status_filter = "all"
+
+    refund_counts = {
+        value: BuyerRefund.objects.filter(status=value).count()
+        for value, label in BuyerRefund.STATUS_CHOICES
+    }
+    refund_counts["all"] = BuyerRefund.objects.count()
+
+    status_options = [
+        {
+            "value": value,
+            "label": label,
+            "count": refund_counts[value],
+        }
+        for value, label in BuyerRefund.STATUS_CHOICES
+    ]
+
+    paginator = Paginator(refunds_qs, 20)
+    refunds = paginator.get_page(request.GET.get("page", 1))
+
+    return render(
+        request,
+        "control_panel/buyer_refunds_dashboard.html",
+        {
+            "refunds": refunds,
+            "status_filter": status_filter,
+            "refund_counts": refund_counts,
+            "status_options": status_options,
+        },
+    )
+
+
 def _normalize_dispute_phone(raw):
     digits = "".join(
         character for character in str(raw or "")
@@ -951,6 +1008,12 @@ def review_fulfillment_dispute(request, dispute_id):
         request,
         "Dispute decision recorded successfully.",
     )
+
+    if decision == FulfillmentDispute.RESOLUTION_REFUND:
+        return redirect(
+            "control_panel:create_buyer_refund",
+            dispute_id=dispute.pk,
+        )
 
     return redirect("control_panel:seller_payouts")
 
@@ -2626,6 +2689,15 @@ def review_payout_resolution(request, resolution_id):
                     request,
                     result["message"],
                 )
+
+                if (
+                    form.cleaned_data["decision"] == "approve"
+                    and resolution.outcome == "confirmed_failed"
+                ):
+                    return redirect(
+                        "control_panel:finalize_payout_resolution",
+                        resolution_id=resolution.pk,
+                    )
 
                 return redirect(
                     "control_panel:seller_payouts"

@@ -18,6 +18,11 @@ urlpatterns = [
         views.process_buyer_refund_view,
         name="process_buyer_refund",
     ),
+    path(
+        "admin-panel/buyer-refunds/",
+        views.buyer_refunds_dashboard,
+        name="buyer_refunds_dashboard",
+    ),
     path("admin-panel/payouts/", views.seller_payouts, name="seller_payouts"),
     path("admin-panel/payouts/sellers/<int:seller_id>/preview/", views.preview_seller_payout, name="preview_seller_payout"),
     path("admin-panel/payouts/<int:payout_id>/confirm/", views.confirm_seller_payout, name="confirm_seller_payout"),
